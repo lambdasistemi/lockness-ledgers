@@ -361,7 +361,7 @@ let
       '';
     };
     launch-matches-run = {
-      runtimeInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.findutils ];
+      runtimeInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.findutils pkgs.gawk pkgs.curl pkgs.jq pkgs.util-linux pkgs.diffutils ];
       text = ''
         work=$(mktemp -d)
         trap 'rm -rf "$work"' EXIT
@@ -419,6 +419,57 @@ let
           fi
           grep -qF "unknown network" "$work/err"
         done
+
+        # the launch itself, with a stand-in binary and a short sampling interval
+        fake=$work/fake-bin
+        printf '#!%s\n' "${pkgs.bash}/bin/bash" >"$fake"
+        cat >>"$fake" <<'FAKE'
+        db=
+        while [ $# -gt 0 ]; do
+          case $1 in
+            --db-path) db=$2; shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        mkdir -p "$db"
+        sleep 6
+        FAKE
+        chmod +x "$fake"
+        wait_ended() {
+          for _ in $(seq 1 80); do
+            grep -q '^end_utc=' "$1/run.env" && return 0
+            sleep 0.5
+          done
+          return 1
+        }
+        SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano MIN_FREE_GB=0 SAMPLE_INTERVAL_S=1 \
+          bash scripts/sync-start.sh preview 18999 "$fake" >"$work/start.out"
+        run=$work/root/preview
+        grep -q '^binary=' "$run/run.env"
+        grep -q "^command=$fake --network preview " "$run/run.env"
+        grep -Eq '^proc_start=[0-9]+$' "$run/run.env"
+        wait_ended "$run"
+        test "$(head -n 1 "$run/samples.tsv" | awk -F'\t' '{ print NF " " $NF }')" = "11 last_block_point"
+        rows=$(($(wc -l <"$run/samples.tsv") - 1))
+        if [ "$rows" -lt 2 ]; then
+          echo "launch-matches-run: the sampler wrote $rows rows" >&2
+          exit 1
+        fi
+        awk -F'\t' 'NR > 1 && NF != 11 { bad = 1 } END { exit bad }' "$run/samples.tsv"
+        echo "launch-matches-run: a started run is sampled with eleven columns ($rows rows)"
+        if SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano SAMPLE_INTERVAL_S=1 bash scripts/sync-start.sh preview 18999 "$fake" 2>"$work/err"; then
+          echo "launch-matches-run: a second launch over an existing database was accepted" >&2
+          exit 1
+        fi
+        grep -qF "refusing" "$work/err"
+
+        # a volume below the free-space floor stops the run it started, and says so
+        SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano MIN_FREE_GB=999999999 SAMPLE_INTERVAL_S=1 \
+          bash scripts/sync-start.sh preprod 18998 "$fake" >"$work/start.out"
+        wait_ended "$work/root/preprod"
+        grep -q '^[0-9TZ:-]* STOP free=' "$work/root/preprod/run.env"
+        echo "launch-matches-run: the free-space floor is enforced"
+
         echo "launch-matches-run: ''${#recorded[@]} recorded launches reproduced"
       '';
     };
