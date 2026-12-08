@@ -89,12 +89,17 @@ executable archive-scan
   default-language: GHC2021
   ghc-options:      -threaded -rtsopts -with-rtsopts=-N
   build-depends:
+    , aeson
+    , aeson-pretty
     , base >=4 && <5
     , base16-bytestring
     , bytestring
+    , containers
     , filepath
     , lockness-ledgers
     , optparse-applicative
+    , text
+    , time
 
 test-suite archive-tests
   import:           warnings
