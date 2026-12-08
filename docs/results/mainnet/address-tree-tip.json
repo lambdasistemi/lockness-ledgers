@@ -1,0 +1,12 @@
+{
+  "chain_point": {
+    "block_hash": "70051c8fbbf3ddf0cccc977ef2917c8decaeebb0d8d537191621ea28a1fe7545",
+    "slot": 1795555
+  },
+  "hardware": "sizing-host",
+  "network": "mainnet",
+  "part": "address-tree",
+  "processed_slot": 1795549,
+  "recipe": "tip-footprint mainnet",
+  "status": "in-progress"
+}

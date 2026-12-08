@@ -1,0 +1,20 @@
+{
+  "chain_point": {
+    "block_hash": "4b684a77074706b35ecc7a85ce4fc1245eaf17e6fa40c57ea74bd35dfa6a29db",
+    "slot": 1788930
+  },
+  "elapsed_s": 1864,
+  "hardware": "sizing-host",
+  "network": "mainnet",
+  "part": "address-tree",
+  "processed_slot": 1773409,
+  "recipe": "sync-summary mainnet",
+  "service": {
+    "image": "ghcr.io/lambdasistemi/cardano-utxo-csmt/cardano-utxo-csmt:f513705",
+    "image_id": "sha256:1c0c807bb1d6408ca9970ae9750d708a40a2ccd1f8247c3ccf0d477ad54032f0"
+  },
+  "slots_per_s": 944.9013,
+  "started_utc": "2026-12-08T19:09:14Z",
+  "status": "in-progress",
+  "tip_slot": 205192501
+}

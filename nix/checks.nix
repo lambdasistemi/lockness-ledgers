@@ -58,7 +58,7 @@ let
             exit 1
           fi
         done
-        shellcheck --external-sources "''${files[@]}"
+        shellcheck --external-sources --source-path=SCRIPTDIR "''${files[@]}"
         echo "shellcheck: ''${#files[@]} recipe scripts clean"
       '';
     };
@@ -525,7 +525,6 @@ let
         cp "$root/preprod/samples.tsv" "$work/samples-before-ready.tsv"
         row 2026-12-08T19:11:21Z 120 3000 3500 12000 2147483648 '{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}'
         row 2026-12-08T19:12:21Z 180 3100 3600 18000 2200000000 '{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}'
-        printf 'blocks=1 utxos=5 blk/s=1 utxo/s=1 tip=%s@90 phase=Restoring\nblocks=9 utxos=777 blk/s=1 utxo/s=1 tip=%s@101 phase=Synced\n' "$hash_d" "$hash_d" >"$root/preprod/sync.log"
         printf '{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}' >"$api/ready"
         jq -n --arg h "$hash_d" '{lastBlockPoint: "\($h)@101", syncPhase: "synced", utxoChangesCount: 7}' >"$api/metrics"
 
@@ -585,6 +584,15 @@ let
           and (.slots_per_s > 1.41 and .slots_per_s < 1.42)' "$r" >/dev/null
         echo "ok   sync-summary in progress carries slot, rate and elapsed time, no duration"
 
+        # a first sample taken before the service knew its slot (null) is not a reading
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\n' >"$root/preprod/samples.tsv"
+        row 2026-12-08T19:09:21Z 0 100 100 10 1000 '{"processedSlot":null,"ready":false,"slotsBehind":null,"tipSlot":null}'
+        row 2026-12-08T19:10:21Z 60 2000 2500 6000 1073741824 '{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}'
+        row 2026-12-08T19:11:21Z 120 2100 2600 7000 1073741825 '{"processedSlot":70,"ready":false,"slotsBehind":30,"tipSlot":100}'
+        bash scripts/sync-summary.sh preprod
+        jq -e '.status == "in-progress" and .processed_slot == 70 and .elapsed_s == 120 and .slots_per_s == 1' "$r" >/dev/null
+        echo "ok   sync-summary ignores a sample the service did not answer"
+
         # tip-footprint at the tip
         row 2026-12-08T19:11:21Z 120 3000 3500 12000 2147483648 '{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}'
         row 2026-12-08T19:12:21Z 180 3100 3600 18000 2200000000 '{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}'
@@ -593,7 +601,7 @@ let
         want_db=$(du -sb "$root/preprod/db" | cut -f1)
         jq -e --arg h "$hash_d" --argjson db "$want_db" '
           .status == "measured" and .recipe == "tip-footprint preprod" and .rss_kb == 3100
-          and .db_bytes == $db and .leaf_count == 777
+          and .db_bytes == $db and .utxo_changes_count == 7 and (has("leaf_count") | not)
           and .chain_point == {slot: 101, block_hash: $h} and .hardware == "fixture-host"' "$t" >/dev/null
         echo "ok   tip-footprint measured"
 
