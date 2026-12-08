@@ -15,6 +15,7 @@ module Lockness.Ledgers.Archive.Types
     , AssetId (..)
     , BlockPoint (..)
     , Predecessor (..)
+    , SideLengths (..)
 
       -- * Block facts
     , BlockFacts (..)
@@ -65,6 +66,15 @@ data Predecessor
       AtOrigin
     | -- | The block it follows.
       After BlockPoint
+    deriving stock (Eq, Show)
+
+{- | The sizes in bytes of the two files beside the database after a
+block: the change stream and the statistics.
+-}
+data SideLengths = SideLengths
+    { slChange :: Word64
+    , slStats :: Word64
+    }
     deriving stock (Eq, Show)
 
 {- | One output of a transaction, as the scanner keeps it: where it is,

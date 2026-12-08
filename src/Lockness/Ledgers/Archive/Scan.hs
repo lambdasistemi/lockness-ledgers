@@ -95,12 +95,11 @@ import Lockness.Ledgers.Archive.Stream
     ( Streams
     , appendBlock
     , changeStreamPath
-    , clearStreams
     , closeStreams
-    , cutAfter
-    , cutStreams
     , liveOutputList
     , openStreams
+    , truncateFiles
+    , truncateStreams
     )
 import Lockness.Ledgers.Archive.Types
 import Ouroboros.Consensus.HardFork.Combinator.AcrossEras
@@ -160,7 +159,7 @@ data ScanSummary = ScanSummary
     deriving stock (Show)
 
 -- | A block with the block before it on the chain.
-data Applied = Applied BlockFacts Predecessor
+data Applied = Applied BlockFacts Predecessor SideLengths
 
 -- | Raised to leave the chain-sync session when the tip is reached.
 data ReachedTip = ReachedTip
@@ -178,13 +177,15 @@ followBlockFacts
     :: ArchiveFilters
     -> BlockFacts
     -> Predecessor
+    -> SideLengths
     -> ArchiveTx cf op Inverse
-followBlockFacts filters facts predecessor = do
+followBlockFacts filters facts predecessor sides = do
     let BlockPoint slot hash = bfPoint facts
     insert
         BlocksCol
         slot
-        (BlockRow hash predecessor (fromIntegral (length (bfTxs facts))))
+        ( BlockRow hash predecessor (fromIntegral (length (bfTxs facts))) sides
+        )
     inverses <- forM (bfTxs facts) (applyTx filters (bfPoint facts))
     pure (mempty{invBlocks = [slot]} <> mconcat inverses)
 
@@ -193,8 +194,10 @@ applyBlockFacts
     :: ArchiveFilters
     -> BlockFacts
     -> Predecessor
+    -> SideLengths
     -> ArchiveTx cf op ()
-applyBlockFacts filters facts = void . followBlockFacts filters facts
+applyBlockFacts filters facts predecessor =
+    void . followBlockFacts filters facts predecessor
 
 applyTx
     :: ArchiveFilters -> BlockPoint -> TxFact -> ArchiveTx cf op Inverse
@@ -272,8 +275,8 @@ restoring filters = phase
   where
     phase =
         Restoring
-            { restore = \(Applied facts predecessor) -> do
-                applyBlockFacts filters facts predecessor
+            { restore = \(Applied facts predecessor sides) -> do
+                applyBlockFacts filters facts predecessor sides
                 pure phase
             , toFollowing = pure (following filters)
             }
@@ -285,8 +288,8 @@ following filters = phase
   where
     phase =
         Following
-            { follow = \(Applied facts predecessor) -> do
-                inverse <- followBlockFacts filters facts predecessor
+            { follow = \(Applied facts predecessor sides) -> do
+                inverse <- followBlockFacts filters facts predecessor sides
                 pure (inverse, Just (bpHash (bfPoint facts)), phase)
             , toRestoring = pure (restoring filters)
             , applyInverse = undoInverse
@@ -363,7 +366,7 @@ resumePoints = iterating BlocksCol (lastEntry >>= go (0 :: Int) [])
 rollback takes them out, and the columns can be read.
 -}
 data ArchiveHandle = ArchiveHandle
-    { ahApply :: Bool -> BlockFacts -> Predecessor -> IO ()
+    { ahApply :: Bool -> BlockFacts -> Predecessor -> SideLengths -> IO ()
     -- ^ Apply a block; the flag says it lies within the stability
     -- window of the tip, so it is applied with rollback support.
     , ahRollback :: Word64 -> IO ()
@@ -388,7 +391,7 @@ withArchiveHandle path filters k action =
         ref <- newIORef engine
         action
             ArchiveHandle
-                { ahApply = \within facts predecessor -> do
+                { ahApply = \within facts predecessor sides -> do
                     current <- readIORef ref
                     next <-
                         Engine.processEngineBlock
@@ -396,7 +399,7 @@ withArchiveHandle path filters k action =
                             k
                             within
                             (bpSlot (bfPoint facts))
-                            (Applied facts predecessor)
+                            (Applied facts predecessor sides)
                             current
                     writeIORef ref next
                 , ahRollback = \target -> do
@@ -543,7 +546,8 @@ intersector session populated =
 rewind :: Session -> Word64 -> IO ()
 rewind session target = do
     ahRollback (seHandle session) target
-    cutStreams (seStreams session) target
+    sides <- ahRead (seHandle session) committedSides
+    truncateStreams (seStreams session) sides
 
 follower :: Session -> Follower HeaderPoint Network.SlotNo Fetched
 follower session = self
@@ -576,12 +580,13 @@ rollForwardBlock session block tip = do
     predecessor <- readIORef (seLast session)
     writeIORef (seLast session) (After point)
     unless (bfIsBoundary facts) $ do
-        appendBlock (seStreams session) facts
+        sides <- appendBlock (seStreams session) facts
         ahApply
             (seHandle session)
             (withinWindow (scStabilityWindow cfg) slot (Network.unSlotNo tip))
             facts
             predecessor
+            sides
         let created = length (concatMap createdOutputs (bfTxs facts))
         modifyIORef' (seCounters session) $ \c ->
             c
@@ -673,7 +678,13 @@ so a stop in between leaves a block there that the database never took.
 -}
 reconcileStreams :: ArchiveHandle -> FilePath -> IO ()
 reconcileStreams handle dir = do
-    points <- ahRead handle resumePoints
-    case points of
-        [] -> clearStreams dir
-        newest : _ -> cutAfter dir (bpSlot newest)
+    sides <- ahRead handle committedSides
+    truncateFiles dir sides
+
+{- | The sizes of the side files recorded with the newest committed block,
+zero when there is none.
+-}
+committedSides :: ArchiveTx cf op SideLengths
+committedSides = do
+    newest <- iterating BlocksCol lastEntry
+    pure (maybe (SideLengths 0 0) (brSides . entryValue) newest)

@@ -21,18 +21,18 @@ The statistics file holds one line per applied block:
 slot  block-hash  transactions  outputs-created  bytes-created  outputs-spent
 @
 
-Both are written before the block is committed to the database and
-cut back to the database's last block when the scan starts or rolls
-back, so a block the database never took leaves no line behind.
+Both are written before the block is committed to the database. The
+commit records the length of each file after the block, and a start or a
+rollback cuts each file to exactly that length, so a block the database
+never took, or a torn write of one, leaves nothing behind.
 -}
 module Lockness.Ledgers.Archive.Stream
     ( Streams
     , openStreams
     , closeStreams
     , appendBlock
-    , cutAfter
-    , cutStreams
-    , clearStreams
+    , truncateFiles
+    , truncateStreams
     , liveOutputList
     , changeStreamPath
     , statsPath
@@ -55,6 +55,7 @@ import Lockness.Ledgers.Archive.Types
     , BlockPoint (..)
     , OutputFact (..)
     , OutputRef (..)
+    , SideLengths (..)
     , TxId (..)
     , consumedInputs
     , createdOutputs
@@ -65,10 +66,8 @@ import System.IO
     ( BufferMode (..)
     , Handle
     , IOMode (..)
-    , SeekMode (..)
     , hClose
     , hFlush
-    , hSeek
     , hSetBuffering
     , hSetFileSize
     , openBinaryFile
@@ -119,7 +118,7 @@ closeStreams streams = do
     hClose stats
 
 -- | Append what one block says to both files.
-appendBlock :: Streams -> BlockFacts -> IO ()
+appendBlock :: Streams -> BlockFacts -> IO SideLengths
 appendBlock streams facts = do
     (change, stats) <- readIORef (stHandles streams)
     BL.hPut stats (Builder.toLazyByteString statsLine)
@@ -127,11 +126,13 @@ appendBlock streams facts = do
     when (slot >= stWindowStart streams) $ do
         BL.hPut change (Builder.toLazyByteString changeLines)
         hFlush change
+    SideLengths <$> size change <*> size stats
   where
     BlockPoint slot hash = bfPoint facts
     txs = bfTxs facts
     created = concatMap createdOutputs txs
     spent = concatMap consumedInputs txs
+    size h = fromIntegral <$> IO.hFileSize h
     statsLine =
         Builder.word64Dec slot
             <> tab
@@ -177,81 +178,6 @@ tab, newline :: Builder
 tab = Builder.char7 '\t'
 newline = Builder.char7 '\n'
 
-{- | Cut the open files of a scan back to a slot. The files are closed
-for the cut and opened again for appending, because a file open for
-writing cannot also be opened for the cut.
--}
-cutStreams :: Streams -> Word64 -> IO ()
-cutStreams streams slot = do
-    closeStreams streams
-    cutAfter (stDirectory streams) slot
-    openBoth (stDirectory streams) >>= writeIORef (stHandles streams)
-
-{- | Remove the records of every block after a slot, from both files
-of a directory. Files that do not exist are left alone.
--}
-cutAfter :: FilePath -> Word64 -> IO ()
-cutAfter dir slot = do
-    cutFile (changeStreamPath dir) changeHeader
-    cutFile (statsPath dir) statsHeader
-  where
-    cutFile path header = do
-        exists <- doesFileExist path
-        when exists (cutFileAfter path header slot)
-    changeHeader line = case BC.split '\t' line of
-        ["B", s, _] -> readSlot s
-        _ -> Nothing
-    statsHeader line = case BC.split '\t' line of
-        (s : _ : _) -> readSlot s
-        _ -> Nothing
-    readSlot s = case BC.readInteger s of
-        Just (n, rest) | BS.null rest -> Just (fromInteger n)
-        _ -> Nothing
-
-{- | Cut a file back to the start of its first block header whose slot
-is above the given one. The file is read from its end in growing
-windows until a header at or below the slot, or the start, is seen.
--}
-cutFileAfter
-    :: FilePath -> (ByteString -> Maybe Word64) -> Word64 -> IO ()
-cutFileAfter path headerSlot slot =
-    withBinaryFile path ReadWriteMode $ \h -> do
-        size <- IO.hFileSize h
-        offset <- findCut h size (1024 * 1024)
-        when (offset < size) $ hSetFileSize h offset
-  where
-    findCut h size window = do
-        let start = max 0 (size - window)
-        hSeek h AbsoluteSeek start
-        chunk <- BS.hGet h (fromIntegral (size - start))
-        let lines' = offsetLines start chunk
-            -- a window that starts inside a line cannot vouch for its first line
-            usable
-                | start == 0 = lines'
-                | otherwise = drop 1 lines'
-            headers =
-                [ (o, s)
-                | (o, line) <- usable
-                , Just s <- [headerSlot line]
-                ]
-            above = takeWhileEnd ((> slot) . snd) headers
-        case () of
-            _
-                | length above < length headers || start == 0 ->
-                    pure (case above of (o, _) : _ -> o; [] -> size)
-                | otherwise -> findCut h size (window * 4)
-    takeWhileEnd p = reverse . takeWhile p . reverse
-
-offsetLines :: Integer -> ByteString -> [(Integer, ByteString)]
-offsetLines start chunk = go start (BC.split '\n' chunk)
-  where
-    go _ [] = []
-    go o [l]
-        | BS.null l = []
-        | otherwise = [(o, l)]
-    go o (l : ls) =
-        (o, l) : go (o + fromIntegral (BS.length l) + 1) ls
-
 {- | The outputs of a change stream still unspent at its end, one per
 line as @tx-id#index address@, in the order they were created.
 Returns how many it wrote.
@@ -274,9 +200,40 @@ liveOutputList streamPath outPath = do
         forM_ live $ \line -> BS.hPut h line >> BS.hPut h "\n"
     pure (length live)
 
--- | Empty both files of a directory, when they exist.
-clearStreams :: FilePath -> IO ()
-clearStreams dir =
-    forM_ [changeStreamPath dir, statsPath dir] $ \path -> do
+{- | Cut both files of a directory to exactly the lengths recorded when a
+block was committed. Nothing is parsed: whatever follows those lengths, a
+torn record included, is not part of the committed state. A file shorter
+than its recorded length is refused.
+-}
+truncateFiles :: FilePath -> SideLengths -> IO ()
+truncateFiles dir (SideLengths change stats) = do
+    cut (changeStreamPath dir) change
+    cut (statsPath dir) stats
+  where
+    cut path wanted = do
         exists <- doesFileExist path
-        when exists $ withBinaryFile path ReadWriteMode (`hSetFileSize` 0)
+        if exists
+            then withBinaryFile path ReadWriteMode $ \h -> do
+                size <- IO.hFileSize h
+                when (size < fromIntegral wanted) $
+                    ioError $
+                        userError $
+                            path
+                                <> " holds "
+                                <> show size
+                                <> " bytes, fewer than the "
+                                <> show wanted
+                                <> " the database committed"
+                hSetFileSize h (fromIntegral wanted)
+            else
+                when (wanted > 0) $
+                    ioError (userError (path <> " is missing"))
+
+{- | Cut the open files of a scan to recorded lengths and go on
+appending: the files are closed for the cut and opened again.
+-}
+truncateStreams :: Streams -> SideLengths -> IO ()
+truncateStreams streams sides = do
+    closeStreams streams
+    truncateFiles (stDirectory streams) sides
+    openBoth (stDirectory streams) >>= writeIORef (stHandles streams)

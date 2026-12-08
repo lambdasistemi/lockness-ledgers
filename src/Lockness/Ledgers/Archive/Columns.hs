@@ -92,6 +92,7 @@ import Lockness.Ledgers.Archive.Types
     ( BlockPoint (..)
     , OutputRef (..)
     , Predecessor (..)
+    , SideLengths (..)
     , TxId (..)
     )
 
@@ -112,6 +113,8 @@ data BlockRow = BlockRow
     { brHash :: ByteString
     , brPredecessor :: Predecessor
     , brTxCount :: Word32
+    , brSides :: SideLengths
+    -- ^ The sizes of the side files once this block was written.
     }
     deriving stock (Eq, Show)
 
@@ -327,13 +330,15 @@ txLocationPrism = prismOf put get
 blockRowPrism :: Prism' ByteString BlockRow
 blockRowPrism = prismOf put get
   where
-    put (BlockRow hash predecessor count) = do
+    put (BlockRow hash predecessor count (SideLengths change stats)) = do
         putHash hash
         case predecessor of
             AtOrigin -> putWord8 0
             After (BlockPoint slot h) ->
                 putWord8 1 >> putWord64be slot >> putHash h
         putWord32be count
+        putWord64be change
+        putWord64be stats
     get = do
         hash <- getHash
         tag <- getWord8
@@ -341,7 +346,9 @@ blockRowPrism = prismOf put get
             0 -> pure AtOrigin
             1 -> After <$> (BlockPoint <$> getWord64be <*> getHash)
             _ -> fail "a predecessor tag is 0 or 1"
-        BlockRow hash predecessor <$> getWord32be
+        count <- getWord32be
+        sides <- SideLengths <$> getWord64be <*> getWord64be
+        pure (BlockRow hash predecessor count sides)
 
 filteredPrism :: Prism' ByteString FilteredTx
 filteredPrism = prism' encode decode

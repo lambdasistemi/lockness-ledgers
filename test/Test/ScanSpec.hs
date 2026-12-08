@@ -9,6 +9,8 @@ import Control.Exception (Exception, throwIO, try)
 import Control.Monad (forM_)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.List (sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
@@ -142,6 +144,7 @@ spec = describe "the archive database" $ do
                                     (bpHash (rcPoint r))
                                     (rcPredecessor r)
                                     (fromIntegral (length (txsOf fx)))
+                                    (SideLengths 0 0)
                                  )
                                | fx <- runFixtures
                                , let r = located fx
@@ -277,11 +280,13 @@ spec = describe "the archive database" $ do
                         True
                         (factsOf (runFixtures !! 0))
                         (rcPredecessor (records' Map.! (run !! 0)))
+                        (SideLengths 0 0)
                     ahApply
                         fresh
                         True
                         (factsOf (runFixtures !! 3))
                         (rcPredecessor (records' Map.! (run !! 3)))
+                        (SideLengths 0 0)
                     got <- dumpColumns rolled
                     want <- dumpColumns fresh
                     concat got `shouldSatisfy` (not . null)
@@ -331,6 +336,7 @@ spec = describe "the archive database" $ do
                                         noFilters
                                         (factsOf third)
                                         (rcPredecessor (located third))
+                                        (SideLengths 0 0)
                                 liftIO (throwIO Abort) :: ArchiveTx cf op ()
                             )
                     (r :: Either Abort ()) `shouldBe` Left Abort
@@ -343,42 +349,64 @@ spec = describe "the archive database" $ do
                     applyBlocks' handle (drop 2 runFixtures)
                     indexed <- ahRead handle (entries TxIndexCol)
                     length indexed `shouldBe` length (concatMap txsOf runFixtures)
-        it
-            "brings the change stream and the statistics back to the committed block after a stop before the commit"
-            $ withTempDirectory
-            $ \dir -> do
-                let files = dir </> "files"
-                    reference = dir </> "reference"
-                    database = dir </> "db"
-                    both path =
-                        (,) <$> readFile (changeStreamPath path) <*> readFile (statsPath path)
-                createDirectory files
-                createDirectory reference
-                referenceStreams <- openStreams reference 0
-                forM_ (take 2 runFixtures) (appendBlock referenceStreams . factsOf)
-                closeStreams referenceStreams
-                -- the first block reaches the files and the stop comes before its commit
-                withArchiveHandle database noFilters 2160 $ \handle -> do
-                    reconcileStreams handle files
-                    streams <- openStreams files 0
-                    appendBlock streams (factsOf (runFixtures !! 0))
-                    closeStreams streams
-                withArchiveHandle database noFilters 2160 $ \handle -> do
-                    reconcileStreams handle files
-                    both files `shouldReturn` ("", "")
-                    streams <- openStreams files 0
-                    forM_ (take 2 runFixtures) $ \fx -> do
-                        appendBlock streams (factsOf fx)
-                        applyBlocks handle False [fx]
-                    -- the third block reaches the files and the stop comes before its commit
-                    appendBlock streams (factsOf (runFixtures !! 2))
-                    closeStreams streams
-                withArchiveHandle database noFilters 2160 $ \handle -> do
-                    reconcileStreams handle files
-                    (change, stats) <- both files
-                    (wantChange, wantStats) <- both reference
-                    change `sameLines` wantChange
-                    stats `sameLines` wantStats
-                    length change `shouldSatisfy` (> 0)
+        forM_ [0, 1] $ \committed ->
+            it
+                ( "restores the side files to exactly the committed length after a torn write, with "
+                    <> show committed
+                    <> " blocks committed"
+                )
+                $ withTempDirectory
+                $ \dir -> do
+                    let both path =
+                            (,)
+                                <$> BS.readFile (changeStreamPath path)
+                                <*> BS.readFile (statsPath path)
+                        written n path = do
+                            streams <- openStreams path 0
+                            forM_ (take n runFixtures) (appendBlock streams . factsOf)
+                            closeStreams streams
+                        same (gotChange, gotStats) (wantChange, wantStats) = do
+                            BC.unpack gotChange `sameLines` BC.unpack wantChange
+                            BC.unpack gotStats `sameLines` BC.unpack wantStats
+                    createDirectory (dir </> "scratch")
+                    written (committed + 1) (dir </> "scratch")
+                    (allChange, allStats) <- both (dir </> "scratch")
+                    createDirectory (dir </> "before")
+                    written committed (dir </> "before")
+                    (beforeChange, beforeStats) <- both (dir </> "before")
+                    let nextChange = BS.drop (BS.length beforeChange) allChange
+                        nextStats = BS.drop (BS.length beforeStats) allStats
+                        cuts =
+                            [ 0
+                            , 1
+                            , 2
+                            , BS.length nextStats `div` 2
+                            , BS.length nextStats - 1
+                            , BS.length nextStats
+                            ]
+                    forM_ (zip [0 :: Int ..] cuts) $ \(index, cut) -> do
+                        let attempt = dir </> ("attempt-" <> show index)
+                            files = attempt </> "files"
+                        createDirectory attempt
+                        createDirectory files
+                        -- the committed blocks reach the files and the database
+                        withArchiveHandle (attempt </> "db") noFilters 2160 $ \handle -> do
+                            streams <- openStreams files 0
+                            forM_ (take committed runFixtures) $ \fx -> do
+                                sides <- appendBlock streams (factsOf fx)
+                                applyWithSides handle fx sides
+                            closeStreams streams
+                        -- the next block is cut short in the files, or written whole and not committed
+                        BS.appendFile (changeStreamPath files) (BS.take cut nextChange)
+                        BS.appendFile (statsPath files) (BS.take cut nextStats)
+                        withArchiveHandle (attempt </> "db") noFilters 2160 $ \handle -> do
+                            reconcileStreams handle files
+                            both files >>= (`same` (beforeChange, beforeStats))
+                            -- the retry writes the block once
+                            streams <- openStreams files 0
+                            sides <- appendBlock streams (factsOf (runFixtures !! committed))
+                            closeStreams streams
+                            applyWithSides handle (runFixtures !! committed) sides
+                            both files >>= (`same` (allChange, allStats))
   where
     applyBlocks' handle = applyBlocks handle True

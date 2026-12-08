@@ -10,6 +10,7 @@ module Test.Archive
     , factsOf
     , applyBlocks
     , withTempDirectory
+    , applyWithSides
     , sameLines
     , entries
     , dumpColumns
@@ -99,7 +100,8 @@ applyBlocks handle within fixtures = do
     forM_ fixtures $ \fx ->
         case Map.lookup (fxName fx) records of
             Nothing -> fail ("no record of " <> fxName fx)
-            Just r -> ahApply handle within (factsOf fx) (rcPredecessor r)
+            Just r ->
+                ahApply handle within (factsOf fx) (rcPredecessor r) (SideLengths 0 0)
 
 -- | Every entry of a column, in key order.
 entries
@@ -160,3 +162,11 @@ sameLines got want = case [ (n, g, w)
     wantLines = lines want
     size = max (length gotLines) (length wantLines)
     padded ls = take size (ls <> repeat "<missing>")
+
+-- | Apply one fixture with the sizes of the side files once it was written.
+applyWithSides :: ArchiveHandle -> Fixture -> SideLengths -> IO ()
+applyWithSides handle fx sides = do
+    records <- recorded
+    case Map.lookup (fxName fx) records of
+        Nothing -> fail ("no record of " <> fxName fx)
+        Just r -> ahApply handle False (factsOf fx) (rcPredecessor r) sides

@@ -5,7 +5,8 @@ License     : Apache-2.0
 -}
 module Test.StreamSpec (spec) where
 
-import Control.Monad (forM_)
+import Control.Exception (try)
+import Control.Monad (forM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString.Base16 qualified as Base16
 import Data.ByteString.Char8 qualified as BC
@@ -107,50 +108,46 @@ spec = describe "the change stream and the statistics" $ do
             stats <- readFile (statsPath dir)
             stats `sameLines` concatMap (uncurry statsBlock) blocks
 
-    it "cuts both files back to the last block at or below a slot" $
+    it "truncates both files to the lengths recorded after a block" $
         withTempDirectory $ \dir -> do
-            write dir 0 4
-            cutAfter dir (bpSlot (rcPoint (fst (blocks !! 1))))
+            streams <- openStreams dir 0
+            lengths <- mapM (appendBlock streams . factsOf) fixtures
+            closeStreams streams
+            truncateFiles dir (lengths !! 1)
             readFile (changeStreamPath dir)
-                >>= (`shouldBe` concatMap (uncurry changeBlock) (take 2 blocks))
+                >>= (`sameLines` concatMap (uncurry changeBlock) (take 2 blocks))
             readFile (statsPath dir)
-                >>= (`shouldBe` concatMap (uncurry statsBlock) (take 2 blocks))
+                >>= (`sameLines` concatMap (uncurry statsBlock) (take 2 blocks))
 
-    it "cuts nothing when the slot is at or above the last block" $
+    it "keeps files already at the recorded lengths as they are" $
+        withTempDirectory $ \dir -> do
+            streams <- openStreams dir 0
+            lengths <- mapM (appendBlock streams . factsOf) fixtures
+            closeStreams streams
+            truncateFiles dir (last lengths)
+            readFile (statsPath dir)
+                >>= (`sameLines` concatMap (uncurry statsBlock) blocks)
+
+    it "empties both files for lengths of zero, torn tails included" $
         withTempDirectory $ \dir -> do
             write dir 0 4
-            contents <- readFile (changeStreamPath dir)
-            length contents `shouldSatisfy` (> 0)
-            cutAfter dir (bpSlot (rcPoint (fst (last blocks))))
-            readFile (changeStreamPath dir) >>= (`shouldBe` contents)
-
-    it "cuts everything when the slot is below the first block" $
-        withTempDirectory $ \dir -> do
-            write dir 0 4
-            statsBefore <- readFile (statsPath dir)
-            length statsBefore `shouldSatisfy` (> 0)
-            cutAfter dir 0
+            appendFile (changeStreamPath dir) "B\t12"
+            truncateFiles dir (SideLengths 0 0)
             readFile (changeStreamPath dir) >>= (`shouldBe` "")
             readFile (statsPath dir) >>= (`shouldBe` "")
 
-    it "appends again after a cut as if the cut blocks never came" $
+    it "refuses lengths beyond the files" $
         withTempDirectory $ \dir -> do
-            write dir 0 3
-            cutAfter dir (bpSlot (rcPoint (fst (blocks !! 0))))
-            streams <- openStreams dir 0
-            appendBlock streams (factsOf (fixtures !! 3))
-            closeStreams streams
-            readFile (statsPath dir)
-                >>= ( `shouldBe`
-                        concatMap (uncurry statsBlock) [blocks !! 0, blocks !! 3]
-                    )
+            write dir 0 1
+            r <- try (truncateFiles dir (SideLengths 1000000000 0))
+            r `shouldSatisfy` either (\(_ :: IOError) -> True) (const False)
 
-    it "cuts the files while they are open and goes on appending" $
+    it "truncates the files while they are open and goes on appending" $
         withTempDirectory $ \dir -> do
             streams <- openStreams dir 0
-            forM_ (take 3 fixtures) (appendBlock streams . factsOf)
-            cutStreams streams (bpSlot (rcPoint (fst (blocks !! 0))))
-            appendBlock streams (factsOf (fixtures !! 3))
+            lengths <- mapM (appendBlock streams . factsOf) (take 3 fixtures)
+            truncateStreams streams (lengths !! 0)
+            void (appendBlock streams (factsOf (fixtures !! 3)))
             closeStreams streams
             readFile (statsPath dir)
                 >>= ( `sameLines` concatMap (uncurry statsBlock) [blocks !! 0, blocks !! 3]
