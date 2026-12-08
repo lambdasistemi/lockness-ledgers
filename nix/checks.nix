@@ -226,8 +226,10 @@ let
           jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$d/pending.json"
           jq -n --arg h "$hash_a" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", db_bytes: 53687091200, rss_kb: 2097152}' >"$d/preprod/address-tree-tip.json"
           jq -n --arg h "$hash_b" '{recipe: "sync-summary preprod", network: "preprod", part: "address-tree", status: "in-progress", chain_point: {slot: 777, block_hash: $h}, hardware: "fixture-host", processed_slot: 777, elapsed_s: 600, slots_per_s: 1.5}' >"$d/preprod/address-tree-sync.json"
-          jq -n --arg h "$hash_a" '{recipe: "request-sample preprod 2", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", outputs: 2, utxos_by_address: {answer_bytes: {p50: 2048, p90: 3072, p99: 3072, max: 3072}}, proof: {bytes: {p50: 4096, p90: 5120, p99: 5120, max: 5120}, latency_ms: {p50: 12.5, p90: 40, p99: 80, max: 80}}}' >"$d/preprod/address-tree-requests.json"
-          jq -n --arg h "$hash_c" '{recipe: "sync-summary mainnet", network: "mainnet", part: "address-tree", status: "measured", chain_point: {slot: 888888, block_hash: $h}, hardware: "fixture-host", duration_s: 7200, duration_resolution_s: 60, peak_rss_kb: 1024, cpu_seconds: 100, db_bytes: 107374182400}' >"$d/mainnet/address-tree-sync.json"
+          printf 'output\tendpoint\n' >"$d/preprod/address-tree-requests.tsv"
+          rawsha=$(sha256sum "$d/preprod/address-tree-requests.tsv" | cut -d' ' -f1)
+          jq -n --arg h "$hash_a" --arg rawsha "$rawsha" '{recipe: "request-sample preprod 2", raw: [{file: "address-tree-requests.tsv", sha256: $rawsha}], network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", outputs: 2, utxos_by_address: {answer_bytes: {p50: 2048, p90: 3072, p99: 3072, max: 3072}}, proof: {bytes: {p50: 4096, p90: 5120, p99: 5120, max: 5120}, latency_ms: {p50: 12.5, p90: 40, p99: 80, max: 80}}}' >"$d/preprod/address-tree-requests.json"
+          jq -n --arg h "$hash_c" '{recipe: "sync-summary mainnet", chain_point_source: "block-listing", network: "mainnet", part: "address-tree", status: "measured", chain_point: {slot: 888888, block_hash: $h}, hardware: "fixture-host", duration_s: 7200, duration_resolution_s: 60, peak_rss_kb: 1024, cpu_seconds: 100, db_bytes: 107374182400}' >"$d/mainnet/address-tree-sync.json"
           jq -n --arg h "$hash_c" '{recipe: "tip-footprint mainnet", network: "mainnet", part: "address-tree", status: "in-progress", chain_point: {slot: 9999, block_hash: $h}, hardware: "fixture-host", processed_slot: 9999}' >"$d/mainnet/address-tree-tip.json"
           jq -n --arg h "$hash_c" '{recipe: "request-sample mainnet 2", network: "mainnet", part: "address-tree", status: "tip-moved", chain_point: {slot: 100, block_hash: $h}, chain_point_after: {slot: 101, block_hash: $h}, hardware: "fixture-host", outputs: 2}' >"$d/mainnet/address-tree-requests.json"
         }
@@ -294,6 +296,11 @@ let
         expect_cell "$page" mainnet "Lineage indexes" 7 "pending (fixture reason for mainnet/lineage-indexes)"
         grep -Fq "[^preprod-address-tree-tip]: slot 123456, block $hash_a, hardware fixture-host" "$page"
         grep -Fq "[^mainnet-address-tree-sync]: slot 888888, block $hash_c, hardware fixture-host" "$page"
+        grep -F "[^mainnet-address-tree-sync]: " "$page" | grep -Fq "resolved afterwards from the block listing of the service"
+        if grep -F "[^preprod-address-tree-tip]: " "$page" | grep -Fq "resolved afterwards"; then
+          echo "FAIL a point read at the time carries the later-resolution note" >&2
+          exit 1
+        fi
         cp "$page" "$work/rerun.md"
         bash scripts/report.sh --results "$work/base" --page "$work/rerun.md"
         diff -u "$page" "$work/rerun.md"
@@ -381,6 +388,28 @@ let
         grep -qF "outside the allowed" "$t/err"
         cmp "$work/page.md" "$t/page.md"
         echo "ok   paths outside the repository are refused before any write"
+
+        # A raw file a result names must still be what the result recorded.
+        t=$work/raw-edited
+        cp -r "$work/base" "$t"
+        cp "$work/page.md" "$t/page.md"
+        printf 'tampered\n' >>"$t/preprod/address-tree-requests.tsv"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator accepted a raw file that differs from its recorded hash" >&2
+          exit 1
+        fi
+        grep -qF "preprod/address-tree-requests.json: raw file address-tree-requests.tsv differs from the recorded sha256" "$t/err"
+        t=$work/raw-missing
+        cp -r "$work/base" "$t"
+        cp "$work/page.md" "$t/page.md"
+        rm "$t/preprod/address-tree-requests.tsv"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator accepted a result whose raw file is missing" >&2
+          exit 1
+        fi
+        grep -qF "preprod/address-tree-requests.json: raw file address-tree-requests.tsv is missing" "$t/err"
+        echo "ok   a raw file that differs from, or is missing against, its recorded hash is refused"
+        refuse raw-path-escape "raw file name ../pending.json is not a plain file name" preprod/address-tree-requests.json '.raw[0].file = "../pending.json"'
 
         # A page lacking a generated region marker is refused, naming the marker.
         t=$work/refuse-marker
@@ -611,7 +640,7 @@ let
 
         # the files of a result directory, to prove that a refusal replaced none of them
         sums() { (cd "$results/preprod" && sha256sum -- * | sort); }
-        listing=$results/preprod/address-tree-merkle-roots.json
+        listing=$results/preprod/address-tree-block-listing.raw
 
         # sync-summary, a run that reached the tip. The samples of the running syncs
         # carry no block hash, so the point of the first ready sample is resolved
@@ -631,6 +660,19 @@ let
           and .started_utc == "2026-12-08T19:09:21Z"' "$r" >/dev/null
         cmp "$root/preprod/run.env" "$results/preprod/address-tree-run.env"
         cmp "$root/preprod/samples.tsv" "$results/preprod/address-tree-samples.tsv"
+        jq -e '(.raw | map(.file)) == ["address-tree-run.env", "address-tree-samples.tsv", "address-tree-block-listing.raw"]' "$r" >/dev/null
+        for f in $(jq -r '.raw[].file' "$r"); do
+          want=$(jq -r --arg f "$f" '.raw[] | select(.file == $f) | .sha256' "$r")
+          test "$(sha256sum "$results/preprod/$f" | cut -d' ' -f1)" = "$want"
+        done
+
+        # the result and the report work together: a fallback summary must not break the report
+        jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$results/pending.json"
+        printf '<!-- report:begin preprod -->\n<!-- report:end preprod -->\n<!-- report:begin mainnet -->\n<!-- report:end mainnet -->\n' >"$work/seam-page.md"
+        bash scripts/report.sh --results "$results" --page "$work/seam-page.md"
+        grep -F '| Address tree | 2.0 min (up to 60 s late) [^preprod-address-tree-sync] |' "$work/seam-page.md" >/dev/null
+        grep -F '[^preprod-address-tree-sync]: ' "$work/seam-page.md" | grep -Fq "resolved afterwards from the block listing of the service"
+        rm "$results/pending.json"
         cmp "$api/merkle-roots" "$listing"
         echo "ok   sync-summary measured, readiness point resolved from the kept block listing"
 
@@ -668,7 +710,17 @@ let
         grep -qF "chain point at readiness" "$work/err"
         echo "ok   sync-summary refuses when the readiness point cannot be established, replacing nothing"
 
+        # the bound on the readiness time starts at the last sample that readably said not ready
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n' >"$root/preprod/samples.tsv"
+        row11 2026-12-08T19:09:21Z 0 100 100 10 1000 '{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}' "$hash_d@10"
+        row11 2026-12-08T19:10:21Z 60 2000 2500 6000 1073741824 '-' "-"
+        row11 2026-12-08T19:11:21Z 120 3000 3500 12000 2147483648 '{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}' "$hash_f@100"
+        bash scripts/sync-summary.sh preprod
+        jq -e '.status == "measured" and .duration_s == 120 and .duration_resolution_s == 120' "$r" >/dev/null
+        echo "ok   sync-summary bounds the readiness time from the last readable not-ready sample"
+
         # paths outside the allowed roots are refused before anything is written
+        before=$(sums)
         if env -u LOCKNESS_FIXTURES bash scripts/sync-summary.sh preprod 2>"$work/err"; then
           echo "FAIL sync-summary wrote outside the allowed roots" >&2
           exit 1
@@ -783,7 +835,7 @@ let
         read -r lo hi <<<"$proof_sizes"
         jq -e --argjson lo "$lo" --argjson hi "$hi" '.proof.bytes == {p50: $lo, p90: $hi, p99: $hi, max: $hi}' "$q" >/dev/null
         raw=$results/preprod/address-tree-requests.tsv
-        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" '.raw == {file: "address-tree-requests.tsv", sha256: $sha}' "$q" >/dev/null
+        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" '.raw == [{file: "address-tree-requests.tsv", sha256: $sha}]' "$q" >/dev/null
         test "$(wc -l <"$raw")" -eq 5
         echo "ok   request-sample measured from the drawn outputs (proof bytes $lo and $hi)"
 
@@ -797,7 +849,7 @@ let
           and .proof.bytes == {p50: 3000, p90: 4000, p99: 4000, max: 4000}
           and .utxos_by_address.answer_bytes == {p50: 300, p90: 400, p99: 400, max: 400}' "$q" >/dev/null
         test "$(wc -l <"$raw")" -eq 8
-        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" '.raw.sha256 == $sha' "$q" >/dev/null
+        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" '.raw[0].sha256 == $sha' "$q" >/dev/null
         mv "$work/hidden-proof" "$api/proof/$first_tx"
         echo "ok   request-sample counts a 404 as not live and leaves it out of every statistic"
 

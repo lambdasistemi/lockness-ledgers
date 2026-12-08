@@ -98,7 +98,7 @@ common=$(jq -n --arg network "$network" --arg hardware "$hardware" --argjson cou
   {recipe: "request-sample \($network) \($count)", network: $network, part: "address-tree",
    chain_point: $before, chain_point_after: $after, hardware: $hardware, outputs: $count, drawn: $drawn,
    answered: $answered, not_live: $not_live, source: $source, list_sha256: $sha, seed: $seed,
-   raw: {file: "address-tree-requests.tsv", sha256: $rawsha},
+   raw: [{file: "address-tree-requests.tsv", sha256: $rawsha}],
    status: (if $before != $after then "tip-moved" else "measured" end)}')
 
 if [[ $(jq -r .status <<<"$common") == tip-moved ]]; then
@@ -120,4 +120,4 @@ else
 fi
 
 jq -S . <<<"$result" >"$stage/address-tree-requests.json"
-publish "$network" "$stage" address-tree-requests.json address-tree-requests.tsv
+publish "$network" "$stage" address-tree-requests.tsv address-tree-requests.json

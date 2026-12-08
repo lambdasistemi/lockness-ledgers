@@ -27,7 +27,11 @@ report:
 
 # Run locally what the hosted workflow runs: every check of the flake, then the report regenerated with no change
 ci:
+    #!/usr/bin/env bash
+    set -euo pipefail
     nix flake check --no-build
-    for check in $(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]'); do nix build -L .#checks.x86_64-linux.$check; done
+    for check in $(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]'); do
+        nix build -L ".#checks.x86_64-linux.$check"
+    done
     nix develop -c just report
     git diff --exit-code docs/sizing.md

@@ -14,7 +14,10 @@
 # database size at it, and the chain point of that sample. The chain point is
 # the point the sampler recorded with the sample when its slot equals the
 # sample's processed slot; otherwise it is the entry of the service's block
-# listing for that slot, and the listing is kept as address-tree-merkle-roots.json.
+# listing for that slot, and the listing is kept as address-tree-block-listing.raw, a
+# raw file the result names with its hash (it is not itself a result). A point
+# resolved that way was read later than the sample, from the listing as it stands
+# then; the result says so (chain_point_source: block-listing).
 # When neither exists no result is written, and a later point is never
 # substituted.
 #
@@ -62,8 +65,16 @@ service=$(jq -n --arg line "$(grep -E '^(image|binary)=' "$run_env" | head -n 1)
     ($line | capture("^image=(?<image>[^ ]+) id=(?<image_id>.+)$"))
   else {binary: ($line | sub("^binary="; ""))} end')
 
+# the raw files of this summary, each with its sha256
+raw_list() {
+  local f
+  for f in "${raw_files[@]}"; do
+    jq -n --arg file "$f" --arg sha "$(sha256sum "$stage/$f" | cut -d' ' -f1)" '{file: $file, sha256: $sha}'
+  done | jq -s .
+}
+
 ready_index=$(jq 'map(.ready.ready == true) | index(true)' <<<"$rows")
-files=(address-tree-run.env address-tree-samples.tsv address-tree-sync.json)
+raw_files=(address-tree-run.env address-tree-samples.tsv)
 listing_used=0
 
 if [[ $ready_index != null ]]; then
@@ -76,23 +87,24 @@ if [[ $ready_index != null ]]; then
   point_source=sample
   if [[ -z $point ]]; then
     point_source=block-listing
-    if curl -sf -m 60 -o "$stage/address-tree-merkle-roots.json" "$api/merkle-roots" 2>/dev/null; then
+    if curl -sf -m 60 -o "$stage/address-tree-block-listing.raw" "$api/merkle-roots" 2>/dev/null; then
       point=$(jq -ce --argjson s "$slot" 'map(select(.slotNo == $s)) | first | {slot: .slotNo, block_hash: .blockHash} | select(.block_hash != null)' \
-        "$stage/address-tree-merkle-roots.json" || true)
+        "$stage/address-tree-block-listing.raw" || true)
     fi
     listing_used=1
-    files+=(address-tree-merkle-roots.json)
+    raw_files+=(address-tree-block-listing.raw)
   fi
   [[ -n $point ]] ||
     die "chain point at readiness unavailable: the first ready sample (slot $slot) records no block hash for that slot and the service no longer lists it"
+  raw_json=$(raw_list)
   result=$(jq -n \
-    --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" --arg source "$point_source" \
+    --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" --arg source "$point_source" --argjson raw "$raw_json" \
     --argjson rows "$rows" --argjson i "$ready_index" --argjson point "$point" --argjson service "$service" '
     ($rows[$i]) as $r
     | ($rows[: $i + 1] | map(.hwm_kb | numbers)) as $hwm
-    | (if $i > 0 then $rows[$i - 1].elapsed_s else 0 end) as $before
+    | (($rows[: $i] | map(select(.ready.ready == false)) | last | .elapsed_s) // 0) as $before
     | {recipe: "sync-summary \($network)", network: $network, part: "address-tree", status: "measured",
-       chain_point: $point, chain_point_source: $source, hardware: $hardware, service: $service, started_utc: $start,
+       chain_point: $point, chain_point_source: $source, raw: $raw, hardware: $hardware, service: $service, started_utc: $start,
        ready_utc: $r.utc, duration_s: $r.elapsed_s, duration_resolution_s: ($r.elapsed_s - $before),
        ready_processed_slot: $r.ready.processedSlot}
       + (if ($hwm | length) > 0 then {peak_rss_kb: ($hwm | max)} else {} end)
@@ -101,13 +113,14 @@ if [[ $ready_index != null ]]; then
   jq -e '.chain_point.slot == .ready_processed_slot' <<<"$result" >/dev/null || die "the chain point is not the point of the first ready sample"
 else
   point=$(service_point "$api")
+  raw_json=$(raw_list)
   result=$(jq -n \
-    --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" \
+    --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" --argjson raw "$raw_json" \
     --argjson rows "$rows" --argjson point "$point" --argjson service "$service" '
     ($rows | map(select((.ready.processedSlot | type) == "number"))) as $read
     | ($read | first) as $first | ($read | last) as $last
     | {recipe: "sync-summary \($network)", network: $network, part: "address-tree", status: "in-progress",
-       chain_point: $point, hardware: $hardware, service: $service, started_utc: $start,
+       chain_point: $point, raw: $raw, hardware: $hardware, service: $service, started_utc: $start,
        processed_slot: $last.ready.processedSlot, elapsed_s: $last.elapsed_s,
        tip_slot: $last.ready.tipSlot}
       + (if ($last.elapsed_s > $first.elapsed_s)
@@ -117,6 +130,6 @@ else
 fi
 
 jq -S . <<<"$result" >"$stage/address-tree-sync.json"
-publish "$network" "$stage" "${files[@]}"
+publish "$network" "$stage" "${raw_files[@]}" address-tree-sync.json
 # a block listing kept by an earlier summary no longer belongs to this result
-[[ $listing_used == 1 ]] || rm -f "$results/$network/address-tree-merkle-roots.json"
+[[ $listing_used == 1 ]] || rm -f "$results/$network/address-tree-block-listing.raw"

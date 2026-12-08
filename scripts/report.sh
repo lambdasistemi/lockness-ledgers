@@ -48,6 +48,26 @@ for net in "${networks[@]}"; do
   while IFS= read -r f; do files+=("$f"); done < <(find "$results/$net" -maxdepth 1 -name '*.json' | sort)
 done
 
+# every raw file a result names must still be what the result recorded
+raw_errors=()
+for f in "${files[@]}"; do
+  rel=${f#"$results"/}
+  jq -e '(.raw // []) | type == "array"' "$f" >/dev/null 2>&1 || { raw_errors+=("$rel: raw is not a list"); continue; }
+  while IFS=$'\t' read -r name sha; do
+    if [[ ! $name =~ ^[A-Za-z0-9._-]+$ || $name == . || $name == .. ]]; then
+      raw_errors+=("$rel: raw file name $name is not a plain file name")
+    elif [[ ! -f $(dirname "$f")/$name ]]; then
+      raw_errors+=("$rel: raw file $name is missing")
+    elif [[ $(sha256sum "$(dirname "$f")/$name" | cut -d' ' -f1) != "$sha" ]]; then
+      raw_errors+=("$rel: raw file $name differs from the recorded sha256")
+    fi
+  done < <(jq -r '(.raw // [])[] | [(.file // ""), (.sha256 // "")] | @tsv' "$f")
+done
+if [[ ${#raw_errors[@]} -gt 0 ]]; then
+  printf 'report: %s\n' "${raw_errors[@]}" >&2
+  exit 1
+fi
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -153,7 +173,7 @@ $host[0].hardware as $hw
             {text: "pending (tip moved during the sample from slot \($r.chain_point.slot) to slot \($r.chain_point_after.slot))"}
           else
             ($r | value($c.id)) as $v
-            | if $v != null then {text: "\($v) [^\($net)-\($p.id)-\($c.kind)]", footnote: "\($net)-\($p.id)-\($c.kind)", point: $r.chain_point}
+            | if $v != null then {text: "\($v) [^\($net)-\($p.id)-\($c.kind)]", footnote: "\($net)-\($p.id)-\($c.kind)", point: $r.chain_point, via: $r.chain_point_source}
               elif $reason != null then {text: "pending (\($reason | escape))"}
               else {err: "field absent and no pending reason for \($ck)"} end
           end)} ] as $cells
@@ -166,9 +186,9 @@ $host[0].hardware as $hw
             "|" + ([range(0; 8)] | map("---") | join("|")) + "|" ]
           + [ parts[] as $p
               | "| \($p.label) | " + ([ $cells[] | select(.net == $net and .part == $p.id) | .cell.text ] | join(" | ")) + " |" ]) as $table
-       | ([ $cells[] | select(.net == $net and .cell.footnote != null) | {fn: .cell.footnote, point: .cell.point} ]
+       | ([ $cells[] | select(.net == $net and .cell.footnote != null) | {fn: .cell.footnote, point: .cell.point, via: .cell.via} ]
           | unique_by(.fn)
-          | map("[^\(.fn)]: slot \(.point.slot), block \(.point.block_hash), hardware \($hid) (\(hardware_text($hw)))")) as $notes
+          | map("[^\(.fn)]: slot \(.point.slot), block \(.point.block_hash), hardware \($hid) (\(hardware_text($hw)))" + (if .via == "block-listing" then "; the block hash was resolved afterwards from the block listing of the service" else "" end))) as $notes
        | {key: $net, value: ($table + (if ($notes | length) > 0 then ([""] + ($notes | map(., ""))[:-1]) else [] end) | join("\n"))} ] | from_entries)}
   end
 '

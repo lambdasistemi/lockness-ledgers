@@ -10,6 +10,10 @@
 # results directory of this repository, /srv/prod-hot/lockness-sizing and
 # /srv/prod-hot/cardano. Anything else is refused before a file is written,
 # unless LOCKNESS_FIXTURES=1 declares that the run is a test on stand-in data.
+#
+# Assumption: the recipes create their own result and data directories (mkdir -p).
+# A directory that already exists as a symlink to somewhere else is not defended
+# against; the confinement above is of the paths the caller can name.
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 recipe=$(basename "$0" .sh)
@@ -87,10 +91,13 @@ service_point() {
 # publish <network> <staged dir> <file>...
 # Replace the named files of the result directory with the staged ones. Every
 # staged file is checked first (present, and valid JSON for *.json) and copied
-# beside its destination; only then are they renamed into place, so a failure
-# earlier leaves every old file as it was.
+# beside its destination under a name no other run uses; only then are they
+# renamed into place in the order given, so a failure earlier leaves every old
+# file as it was. An interruption between renames can leave new raw files beside
+# an old result (or the reverse); the result records the hash of each raw file it
+# names, so the report refuses that mixture whatever the order.
 publish() {
-  local net=$1 stage=$2 dir f
+  local net=$1 stage=$2 dir f tmp=$$
   shift 2
   dir=$results/$net
   mkdir -p "$dir"
@@ -101,10 +108,10 @@ publish() {
     esac
   done
   for f in "$@"; do
-    cp "$stage/$f" "$dir/$f.new" || { rm -f "$dir"/*.new; die "could not stage $f"; }
+    cp "$stage/$f" "$dir/.$f.$tmp" || { rm -f "$dir"/.*."$tmp"; die "could not stage $f"; }
   done
   for f in "$@"; do
-    mv -f "$dir/$f.new" "$dir/$f"
+    mv -f "$dir/.$f.$tmp" "$dir/$f"
     echo "$recipe: wrote $dir/$f" >&2
   done
 }
