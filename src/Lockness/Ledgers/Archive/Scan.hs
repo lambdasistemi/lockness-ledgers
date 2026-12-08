@@ -55,7 +55,7 @@ import Control.Exception
     , throwIO
     , try
     )
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (forM, forM_, unless, void, when)
 import Control.Tracer (nullTracer)
 import Data.ByteString (ByteString)
 import Data.ByteString.Short qualified as SBS
@@ -67,18 +67,22 @@ import Data.IORef
     , writeIORef
     )
 import Data.Maybe (isJust)
+import Data.Set qualified as Set
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import Data.Word (Word32, Word64)
 import Database.KV.Cursor (Entry (..), lastEntry, prevEntry)
 import Database.KV.Transaction
     ( RunTransaction (..)
+    , insert
     , iterating
     )
 import Lockness.Ledgers.Archive.Columns
     ( ArchiveTx
+    , AssetTxKey (..)
     , BlockRow (..)
     , Cols (..)
     , Inverse (..)
+    , TxLocation (..)
     , withArchive
     )
 import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
@@ -162,7 +166,14 @@ followBlockFacts
     -> BlockFacts
     -> Predecessor
     -> ArchiveTx cf op Inverse
-followBlockFacts _ _ _ = pure mempty
+followBlockFacts filters facts predecessor = do
+    let BlockPoint slot hash = bfPoint facts
+    insert
+        BlocksCol
+        slot
+        (BlockRow hash predecessor (fromIntegral (length (bfTxs facts))))
+    inverses <- forM (bfTxs facts) (applyTx filters (bfPoint facts))
+    pure (mempty{invBlocks = [slot]} <> mconcat inverses)
 
 -- | 'followBlockFacts' without the inverse, for blocks restored far from the tip.
 applyBlockFacts
@@ -171,6 +182,28 @@ applyBlockFacts
     -> Predecessor
     -> ArchiveTx cf op ()
 applyBlockFacts filters facts = void . followBlockFacts filters facts
+
+applyTx
+    :: ArchiveFilters -> BlockPoint -> TxFact -> ArchiveTx cf op Inverse
+applyTx _ (BlockPoint slot hash) tx = do
+    let txId = tfId tx
+        consumed = consumedInputs tx
+        assetKeys =
+            [ AssetTxKey (aiPolicy a) (aiName a) slot txId
+            | a <- Set.toList (assetsMoved tx)
+            ]
+    insert
+        TxIndexCol
+        txId
+        (TxLocation slot hash (tfPosition tx) (tfValid tx))
+    forM_ consumed $ \ref -> insert SpentByCol ref txId
+    forM_ assetKeys $ \key -> insert AssetTxsCol key ()
+    pure
+        mempty
+            { invTxIndex = [txId]
+            , invSpentBy = consumed
+            , invAssetTxs = assetKeys
+            }
 
 {- | Undo one block: remove what it added and restore what it
 displaced. Applied to the inverses of the blocks above a rollback
