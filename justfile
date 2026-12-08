@@ -1,0 +1,37 @@
+default:
+    @just --list
+
+# Record the hardware the measurements run on
+host-facts:
+    bash scripts/host-facts.sh
+
+# Start a sync of the address tree: network, API port, binary or image reference
+sync-start network port target:
+    bash scripts/sync-start.sh {{network}} {{port}} {{target}}
+
+# Summarise the running sync of a network
+sync-summary network:
+    bash scripts/sync-summary.sh {{network}}
+
+# Record disk, memory and UTxO changes of a network service at the tip
+tip-footprint network:
+    bash scripts/tip-footprint.sh {{network}}
+
+# Record answer size, proof size and latency for n outputs
+request-sample network n:
+    bash scripts/request-sample.sh {{network}} {{n}}
+
+# Regenerate the tables of docs/sizing.md from docs/results
+report:
+    bash scripts/report.sh
+
+# Run locally what the hosted workflow runs: every check of the flake, then the report regenerated with no change
+ci:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    nix flake check --no-build
+    for check in $(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]'); do
+        nix build -L ".#checks.x86_64-linux.$check"
+    done
+    nix develop -c just report
+    git diff --exit-code docs/sizing.md

@@ -1,0 +1,12 @@
+{
+  "chain_point": {
+    "block_hash": "161c1235248c5b49c57f4cdf50700b9f5d01ee2b407cd583b46e1c34d05d49f4",
+    "slot": 64367292
+  },
+  "hardware": "sizing-host",
+  "network": "preprod",
+  "part": "address-tree",
+  "processed_slot": 64366521,
+  "recipe": "tip-footprint preprod",
+  "status": "in-progress"
+}

@@ -1,0 +1,19 @@
+{
+  "recipe": "host-facts",
+  "recorded_utc": "2026-12-08T19:34:17Z",
+  "hardware": {
+    "id": "sizing-host",
+    "cpu_model": "AMD EPYC 7502P 32-Core Processor",
+    "logical_cpus": 64,
+    "ram_bytes": 270097874944,
+    "kernel": "6.12.67",
+    "data_volume": {
+      "path": "/srv/prod-hot",
+      "filesystem": "ext4",
+      "size_bytes": 315926315008,
+      "type": "nvme",
+      "model": "SAMSUNG MZQL23T8HCLS-00A07",
+      "physical_disks": 2
+    }
+  }
+}

@@ -5,16 +5,80 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-gate:
     name: Build Gate
     runs-on: nixos
+    outputs:
+      checks: ${{ steps.list.outputs.checks }}
     steps:
       - uses: actions/checkout@v6
-      - name: Stub CI
-        run: echo "CI stub, replaced by the real CI with the first code"
+      - name: Flake outputs are well formed
+        run: nix flake check --no-build
+      - name: List the checks of the flake
+        id: list
+        run: echo "checks=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames)" >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: Check ${{ matrix.check }}
+    needs: build-gate
+    runs-on: nixos
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.build-gate.outputs.checks) }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run the check
+        run: nix build -L .#checks.x86_64-linux.${{ matrix.check }}
+
+  dev-shell:
+    name: Dev shell regenerates the report
+    needs: build-gate
+    runs-on: nixos
+    steps:
+      - uses: actions/checkout@v6
+      - name: Regenerate the report and require no change
+        run: nix develop -c just report && git diff --exit-code docs/sizing.md
+
+  site:
+    name: Site
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [checks, dev-shell]
+    runs-on: nixos
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build the site
+        run: |
+          nix build -L .#site -o result-site
+          cp -R -L result-site site
+          chmod -R u+w site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: site
+    runs-on: nixos
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

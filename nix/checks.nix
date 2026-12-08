@@ -1,0 +1,949 @@
+{ pkgs, site, src }:
+let
+  # A static HTTP server standing in for the sync service of the fixtures; in
+  # "moving" mode every /metrics answer reports a later block.
+  fixtureServer = pkgs.writeText "fixture-api.py" ''
+    import http.server
+    import json
+    import sys
+
+    directory, port_file, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+    calls = 0
+
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=directory, **kwargs)
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            global calls
+            if "broken" in self.path:
+                self.send_error(500)
+                return
+            if "truncated" in self.path:
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"x" * 10)
+                return
+            if mode == "moving" and self.path == "/metrics":
+                calls += 1
+                body = json.dumps({"lastBlockPoint": "%s@%d" % ("d" * 64, 1000 + calls)}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            super().do_GET()
+
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    with open(port_file, "w") as f:
+        f.write(str(server.server_address[1]))
+    server.serve_forever()
+  '';
+
+  # Every check is one writeShellApplication with a strict PATH, run inside
+  # a runCommand so that `nix build .#checks.<system>.<name>` executes it.
+  # The same store path is exposed as an app.
+  scripts = {
+    shellcheck = {
+      runtimeInputs = [ pkgs.shellcheck pkgs.findutils pkgs.coreutils pkgs.gnugrep ];
+      text = ''
+        mapfile -t files < <(find scripts -type f | sort)
+        if [ "''${#files[@]}" -eq 0 ]; then
+          echo "shellcheck: no recipe scripts under scripts/" >&2
+          exit 1
+        fi
+        for f in "''${files[@]}"; do
+          if [ "$(head -n 1 "$f")" != "#!/usr/bin/env bash" ]; then
+            echo "shellcheck: $f is not a bash recipe script" >&2
+            exit 1
+          fi
+        done
+        shellcheck --external-sources --source-path=SCRIPTDIR "''${files[@]}"
+        echo "shellcheck: ''${#files[@]} recipe scripts clean"
+      '';
+    };
+
+    # The strict build is the `site` package this check depends on.
+    docs = {
+      runtimeInputs = [ pkgs.coreutils pkgs.gnugrep ];
+      text = ''
+        site=${site}
+        test -s "$site/sizing/index.html"
+        if ! grep -q 'sizing/' "$site/index.html"; then
+          echo "docs: the sizing page is not reachable from the front page navigation" >&2
+          exit 1
+        fi
+        echo "docs: site built strictly, sizing page present and linked"
+      '';
+    };
+
+    report-matches-results = {
+      runtimeInputs = [
+        pkgs.jq
+        pkgs.gawk
+        pkgs.just
+        pkgs.coreutils
+        pkgs.diffutils
+        pkgs.gnugrep
+        pkgs.gnused
+        pkgs.findutils
+      ];
+      text = ''
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        LOCKNESS_FIXTURES=1
+        export LOCKNESS_FIXTURES
+        networks="preprod mainnet"
+        rows="Address tree|Asset tree|Retained chain points|Archive index|Archive filtered copy|Lineage indexes"
+        header="Part|Initial sync|Disk at tip|Memory at tip|Rollback at maximum depth|Answer size|Proof size|Latency"
+
+        # report-matches-results: the page equals what the recipe generates.
+        cp docs/sizing.md "$work/page.md"
+        chmod u+w "$work/page.md"
+        bash scripts/report.sh --results docs/results --page "$work/page.md"
+        diff -u docs/sizing.md "$work/page.md"
+
+        # the generation is idempotent
+        cp "$work/page.md" "$work/again.md"
+        bash scripts/report.sh --results docs/results --page "$work/again.md"
+        diff -u "$work/page.md" "$work/again.md"
+
+        # The results are discovered, never listed; an empty set proves nothing.
+        mapfile -t results < <(find docs/results -mindepth 2 -maxdepth 2 -name '*.json' | sort)
+        if [ "''${#results[@]}" -eq 0 ]; then
+          echo "report-matches-results: no result files under docs/results" >&2
+          exit 1
+        fi
+        test -s docs/results/host.json
+        test -s docs/results/pending.json
+        # hardware-recorded-once: one machine, every fact present
+        jq -e '.hardware | (.id | type == "string" and length > 0)
+          and (.cpu_model | type == "string" and length > 0)
+          and (.logical_cpus | type == "number" and . > 0)
+          and (.ram_bytes | type == "number" and . > 0)
+          and (.data_volume.type | IN("nvme", "ssd", "hdd"))
+          and (.data_volume.model | type == "string" and length > 0)' docs/results/host.json >/dev/null
+
+        # reproducible-by-recipe: every result names the recipe that produced it,
+        # and that recipe exists in the justfile.
+        just --justfile justfile --summary | tr ' ' '\n' | sort >"$work/recipes"
+        for f in docs/results/host.json "''${results[@]}"; do
+          recipe=$(jq -er '.recipe | split(" ")[0]' "$f")
+          if ! grep -qx -- "$recipe" "$work/recipes"; then
+            echo "report-matches-results: $f names recipe '$recipe' which the justfile lacks" >&2
+            exit 1
+          fi
+        done
+
+        # one table per network: six rows, seven columns, in a fixed order
+        for net in $networks; do
+          awk -v net="$net" '
+            $0 == "<!-- report:begin " net " -->" { on = 1; next }
+            $0 == "<!-- report:end " net " -->" { on = 0 }
+            on && /^\|/ { print }
+          ' docs/sizing.md >"$work/$net.table"
+          lines=$(wc -l <"$work/$net.table")
+          if [ "$lines" -ne 8 ]; then
+            echo "report-matches-results: $net table has $lines lines, expected 8 (header, rule, six rows)" >&2
+            exit 1
+          fi
+          got_header=$(sed -n 1p "$work/$net.table" | awk -F'|' '{ for (i = 2; i < NF; i++) { gsub(/^ +| +$/, "", $i); printf "%s%s", (i > 2 ? "|" : ""), $i } }')
+          if [ "$got_header" != "$header" ]; then
+            echo "report-matches-results: $net header is '$got_header'" >&2
+            exit 1
+          fi
+          got_rows=$(sed -n '3,$p' "$work/$net.table" | awk -F'|' '{ gsub(/^ +| +$/, "", $2); printf "%s%s", (NR > 1 ? "|" : ""), $2 }')
+          if [ "$got_rows" != "$rows" ]; then
+            echo "report-matches-results: $net rows are '$got_rows'" >&2
+            exit 1
+          fi
+          bad=$(sed -n '3,$p' "$work/$net.table" | awk -F'|' 'NF != 10 { print }')
+          if [ -n "$bad" ]; then
+            echo "report-matches-results: $net row without seven columns: $bad" >&2
+            exit 1
+          fi
+
+          # asset-tree-pending-honestly: no result exists for the asset tree yet
+          asset=$(grep '^| Asset tree ' "$work/$net.table" | awk -F'|' '{ for (i = 3; i < NF; i++) { gsub(/^ +| +$/, "", $i); print $i } }')
+          if [ "$(printf '%s\n' "$asset" | grep -c '^pending (')" -ne 7 ]; then
+            echo "report-matches-results: $net asset tree row is not pending in every cell: $asset" >&2
+            exit 1
+          fi
+
+          # every-cell-qualified: a cell is pending or carries a footnote reference
+          # whose definition names the slot, the block hash and the hardware.
+          awk -F'|' 'NR > 2 { for (i = 3; i < NF; i++) { gsub(/^ +| +$/, "", $i); print $i } }' "$work/$net.table" >"$work/$net.cells"
+          while IFS= read -r cell; do
+            case "$cell" in
+              "pending ("*")") ;;
+              *"[^"*"]")
+                id=$(printf '%s' "$cell" | sed 's/.*\[^\(.*\)\]$/\1/')
+                def=$(grep -F "[^$id]: " docs/sizing.md || true)
+                if ! printf '%s' "$def" | grep -Eq 'slot [0-9]+, block [0-9a-f]{64}, hardware '; then
+                  echo "report-matches-results: footnote $id lacks slot, block hash and hardware: $def" >&2
+                  exit 1
+                fi
+                ;;
+              *)
+                echo "report-matches-results: unqualified cell in $net: $cell" >&2
+                exit 1
+                ;;
+            esac
+          done <"$work/$net.cells"
+        done
+        echo "report-matches-results: ''${#results[@]} results, 2 tables of 6 rows by 7 columns, page equals generator output"
+      '';
+    };
+
+    report-fixtures = {
+      runtimeInputs = [
+        pkgs.jq
+        pkgs.gawk
+        pkgs.coreutils
+        pkgs.diffutils
+        pkgs.gnugrep
+        pkgs.gnused
+      ];
+      text = ''
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        LOCKNESS_FIXTURES=1
+        export LOCKNESS_FIXTURES
+        hash_a=$(printf 'a%.0s' $(seq 1 64))
+        hash_b=$(printf 'b%.0s' $(seq 1 64))
+        hash_c=$(printf 'c%.0s' $(seq 1 64))
+
+        make_tree() {
+          local d=$1
+          mkdir -p "$d/preprod" "$d/mainnet"
+          jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk"}}}' >"$d/host.json"
+          jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$d/pending.json"
+          jq -n --arg h "$hash_a" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", db_bytes: 53687091200, rss_kb: 2097152}' >"$d/preprod/address-tree-tip.json"
+          jq -n --arg h "$hash_b" '{recipe: "sync-summary preprod", network: "preprod", part: "address-tree", status: "in-progress", chain_point: {slot: 777, block_hash: $h}, hardware: "fixture-host", processed_slot: 777, elapsed_s: 600, slots_per_s: 1.5}' >"$d/preprod/address-tree-sync.json"
+          printf 'output\tendpoint\n' >"$d/preprod/address-tree-requests.tsv"
+          rawsha=$(sha256sum "$d/preprod/address-tree-requests.tsv" | cut -d' ' -f1)
+          jq -n --arg h "$hash_a" --arg rawsha "$rawsha" '{recipe: "request-sample preprod 2", raw: [{file: "address-tree-requests.tsv", sha256: $rawsha}], network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", outputs: 2, utxos_by_address: {answer_bytes: {p50: 2048, p90: 3072, p99: 3072, max: 3072}}, proof: {bytes: {p50: 4096, p90: 5120, p99: 5120, max: 5120}, latency_ms: {p50: 12.5, p90: 40, p99: 80, max: 80}}}' >"$d/preprod/address-tree-requests.json"
+          jq -n --arg h "$hash_c" '{recipe: "sync-summary mainnet", chain_point_source: "block-listing", network: "mainnet", part: "address-tree", status: "measured", chain_point: {slot: 888888, block_hash: $h}, hardware: "fixture-host", duration_s: 7200, duration_resolution_s: 60, peak_rss_kb: 1024, cpu_seconds: 100, db_bytes: 107374182400}' >"$d/mainnet/address-tree-sync.json"
+          jq -n --arg h "$hash_c" '{recipe: "tip-footprint mainnet", network: "mainnet", part: "address-tree", status: "in-progress", chain_point: {slot: 9999, block_hash: $h}, hardware: "fixture-host", processed_slot: 9999}' >"$d/mainnet/address-tree-tip.json"
+          jq -n --arg h "$hash_c" '{recipe: "request-sample mainnet 2", network: "mainnet", part: "address-tree", status: "tip-moved", chain_point: {slot: 100, block_hash: $h}, chain_point_after: {slot: 101, block_hash: $h}, hardware: "fixture-host", outputs: 2}' >"$d/mainnet/address-tree-requests.json"
+        }
+
+        cat >"$work/page.md" <<'PAGE'
+        # Fixture page
+
+        Sentinel line outside the generated regions.
+
+        <!-- report:begin preprod -->
+        <!-- report:end preprod -->
+
+        <!-- report:begin mainnet -->
+        <!-- report:end mainnet -->
+        PAGE
+
+        cell() {
+          awk -v net="$2" -v label="$3" -v col="$4" '
+            $0 == "<!-- report:begin " net " -->" { on = 1; next }
+            $0 == "<!-- report:end " net " -->" { on = 0 }
+            on && /^\|/ {
+              split($0, f, "|")
+              gsub(/^ +| +$/, "", f[2])
+              if (f[2] == label) {
+                c = f[col + 2]
+                gsub(/^ +| +$/, "", c)
+                print c
+                found = 1
+              }
+            }
+            END { if (!found) exit 1 }
+          ' "$1"
+        }
+
+        expect_cell() {
+          local page=$1 net=$2 label=$3 col=$4 want=$5 got
+          got=$(cell "$page" "$net" "$label" "$col")
+          if [ "$got" != "$want" ]; then
+            echo "FAIL $net / $label / column $col: got '$got', want '$want'" >&2
+            exit 1
+          fi
+          echo "ok   $net / $label / column $col = $want"
+        }
+
+        # Positive control: the unmutated tree is accepted and renders as stated.
+        make_tree "$work/base"
+        cp "$work/page.md" "$work/base/page.md"
+        bash scripts/report.sh --results "$work/base" --page "$work/base/page.md"
+        page=$work/base/page.md
+        grep -qx 'Sentinel line outside the generated regions.' "$page"
+        expect_cell "$page" preprod "Address tree" 1 "pending (sync in progress at slot 777)"
+        expect_cell "$page" preprod "Address tree" 2 "50.0 GiB [^preprod-address-tree-tip]"
+        expect_cell "$page" preprod "Address tree" 3 "2.0 GiB [^preprod-address-tree-tip]"
+        expect_cell "$page" preprod "Address tree" 4 "pending (fixture reason for preprod/address-tree)"
+        expect_cell "$page" preprod "Address tree" 5 "2.0 KiB [^preprod-address-tree-requests]"
+        expect_cell "$page" preprod "Address tree" 6 "4.0 KiB [^preprod-address-tree-requests]"
+        expect_cell "$page" preprod "Address tree" 7 "p50 12.5 ms, p99 80.0 ms [^preprod-address-tree-requests]"
+        expect_cell "$page" mainnet "Address tree" 1 "2.0 h (up to 60 s late) [^mainnet-address-tree-sync]"
+        expect_cell "$page" mainnet "Address tree" 2 "pending (sync in progress at slot 9999)"
+        expect_cell "$page" mainnet "Address tree" 3 "pending (sync in progress at slot 9999)"
+        expect_cell "$page" mainnet "Address tree" 5 "pending (tip moved during the sample from slot 100 to slot 101)"
+        expect_cell "$page" mainnet "Address tree" 7 "pending (tip moved during the sample from slot 100 to slot 101)"
+        expect_cell "$page" preprod "Asset tree" 1 "pending (fixture reason for preprod/asset-tree)"
+        expect_cell "$page" mainnet "Lineage indexes" 7 "pending (fixture reason for mainnet/lineage-indexes)"
+        grep -Fq "[^preprod-address-tree-tip]: slot 123456, block $hash_a, hardware fixture-host" "$page"
+        grep -Fq "[^mainnet-address-tree-sync]: slot 888888, block $hash_c, hardware fixture-host" "$page"
+        grep -F "[^mainnet-address-tree-sync]: " "$page" | grep -Fq "resolved afterwards from the block listing of the service"
+        if grep -F "[^preprod-address-tree-tip]: " "$page" | grep -Fq "resolved afterwards"; then
+          echo "FAIL a point read at the time carries the later-resolution note" >&2
+          exit 1
+        fi
+        cp "$page" "$work/rerun.md"
+        bash scripts/report.sh --results "$work/base" --page "$work/rerun.md"
+        diff -u "$page" "$work/rerun.md"
+
+        # An unreadable field never becomes a number: the cell is pending with its reason.
+        t=$work/unreadable
+        cp -r "$work/base" "$t"
+        jq '.rss_kb = "-"' "$work/base/preprod/address-tree-tip.json" >"$t/preprod/address-tree-tip.json"
+        jq '. + {"preprod/address-tree/memory": "memory was not readable"}' "$work/base/pending.json" >"$t/pending.json"
+        cp "$work/page.md" "$t/page.md"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" preprod "Address tree" 3 "pending (memory was not readable)"
+        expect_cell "$t/page.md" preprod "Address tree" 2 "50.0 GiB [^preprod-address-tree-tip]"
+
+        # Each mutation must apply (the file changes) and must be refused with a
+        # diagnostic naming the file and the field.
+        refuse() {
+          local label=$1 want=$2 file=$3 filter=$4 t=$work/refuse-$1
+          cp -r "$work/base" "$t"
+          cp "$work/page.md" "$t/page.md"
+          jq "$filter" "$work/base/$file" >"$t/$file"
+          if cmp -s "$work/base/$file" "$t/$file"; then
+            echo "FAIL $label: the mutation did not change $file" >&2
+            exit 1
+          fi
+          if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+            echo "FAIL $label: the generator accepted the mutated tree" >&2
+            exit 1
+          fi
+          if ! grep -qF -- "$want" "$t/err"; then
+            echo "FAIL $label: diagnostic lacks '$want'; got:" >&2
+            cat "$t/err" >&2
+            exit 1
+          fi
+          echo "ok   $label refused: $want"
+        }
+
+        refuse no-slot "preprod/address-tree-tip.json: missing chain_point.slot" preprod/address-tree-tip.json 'del(.chain_point.slot)'
+        refuse no-block-hash "preprod/address-tree-tip.json: missing chain_point.block_hash" preprod/address-tree-tip.json 'del(.chain_point.block_hash)'
+        refuse no-chain-point "preprod/address-tree-requests.json: missing chain_point.slot" preprod/address-tree-requests.json 'del(.chain_point)'
+        refuse no-hardware "mainnet/address-tree-sync.json: missing hardware" mainnet/address-tree-sync.json 'del(.hardware)'
+        refuse unknown-hardware "mainnet/address-tree-sync.json: unknown hardware nowhere" mainnet/address-tree-sync.json '.hardware = "nowhere"'
+        refuse network-mismatch "preprod/address-tree-tip.json: network is mainnet, expected preprod" preprod/address-tree-tip.json '.network = "mainnet"'
+        refuse part-mismatch "preprod/address-tree-tip.json: part is asset-tree, expected address-tree" preprod/address-tree-tip.json '.part = "asset-tree"'
+        refuse blank-pending-reason "pending reason for preprod/asset-tree is empty or not text" pending.json '."preprod/asset-tree" = "   "'
+        refuse non-text-pending-reason "pending reason for preprod/asset-tree is empty or not text" pending.json '."preprod/asset-tree" = 5'
+        refuse orphan-pending-entry "pending entry preprod/adress-tree names no cell" pending.json '. + {"preprod/adress-tree": "typo"}'
+        refuse tip-moved-without-second-point "mainnet/address-tree-requests.json: missing chain_point_after.slot" mainnet/address-tree-requests.json 'del(.chain_point_after.slot)'
+        refuse in-progress-without-point "preprod/address-tree-sync.json: missing chain_point.block_hash" preprod/address-tree-sync.json 'del(.chain_point.block_hash)'
+        refuse short-block-hash "mainnet/address-tree-tip.json: chain_point.block_hash is not 64 hexadecimal digits" mainnet/address-tree-tip.json '.chain_point.block_hash = "abc"'
+        refuse no-pending-reason "no result and no pending reason for preprod/asset-tree/sync" pending.json 'del(."preprod/asset-tree")'
+
+        # An unreadable field with no reason of its own falls back to the row reason;
+        # with no reason at all it is refused, naming the cell.
+        t=$work/unreadable-row
+        cp -r "$work/base" "$t"
+        jq '.rss_kb = "-"' "$work/base/preprod/address-tree-tip.json" >"$t/preprod/address-tree-tip.json"
+        cp "$work/page.md" "$t/page.md"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" preprod "Address tree" 3 "pending (fixture reason for preprod/address-tree)"
+        jq 'del(."preprod/address-tree")' "$work/base/pending.json" >"$t/pending.json"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL unreadable-without-reason: the generator accepted an unreadable field with no reason" >&2
+          exit 1
+        fi
+        grep -qF -- "field absent and no pending reason for preprod/address-tree/memory" "$t/err"
+        echo "ok   unreadable field without a reason refused"
+
+        # A sync whose sample gap is not recorded has no honest precision: pending, not a bare duration.
+        t=$work/no-precision
+        cp -r "$work/base" "$t"
+        jq 'del(.duration_resolution_s)' "$work/base/mainnet/address-tree-sync.json" >"$t/mainnet/address-tree-sync.json"
+        cp "$work/page.md" "$t/page.md"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" mainnet "Address tree" 1 "pending (fixture reason for mainnet/address-tree)"
+
+        # Paths outside the repository results are refused unless fixtures are declared.
+        t=$work/confined
+        cp -r "$work/base" "$t"
+        cp "$work/page.md" "$t/page.md"
+        if env -u LOCKNESS_FIXTURES bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator wrote outside the allowed paths" >&2
+          exit 1
+        fi
+        grep -qF "outside the allowed" "$t/err"
+        cmp "$work/page.md" "$t/page.md"
+        echo "ok   paths outside the repository are refused before any write"
+
+        # A raw file a result names must still be what the result recorded.
+        t=$work/raw-edited
+        cp -r "$work/base" "$t"
+        cp "$work/page.md" "$t/page.md"
+        printf 'tampered\n' >>"$t/preprod/address-tree-requests.tsv"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator accepted a raw file that differs from its recorded hash" >&2
+          exit 1
+        fi
+        grep -qF "preprod/address-tree-requests.json: raw file address-tree-requests.tsv differs from the recorded sha256" "$t/err"
+        t=$work/raw-missing
+        cp -r "$work/base" "$t"
+        cp "$work/page.md" "$t/page.md"
+        rm "$t/preprod/address-tree-requests.tsv"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator accepted a result whose raw file is missing" >&2
+          exit 1
+        fi
+        grep -qF "preprod/address-tree-requests.json: raw file address-tree-requests.tsv is missing" "$t/err"
+        echo "ok   a raw file that differs from, or is missing against, its recorded hash is refused"
+        refuse raw-path-escape "raw file name ../pending.json is not a plain file name" preprod/address-tree-requests.json '.raw[0].file = "../pending.json"'
+
+        # A page lacking a generated region marker is refused, naming the marker.
+        t=$work/refuse-marker
+        cp -r "$work/base" "$t"
+        grep -v '<!-- report:begin mainnet -->' "$work/page.md" >"$t/page.md"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL marker: the generator accepted a page without a region marker" >&2
+          exit 1
+        fi
+        grep -qF -- "<!-- report:begin mainnet -->" "$t/err"
+        echo "ok   marker refused"
+        echo "report-fixtures: all fixture cases behave as stated"
+      '';
+    };
+    launch-matches-run = {
+      runtimeInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.findutils pkgs.gawk pkgs.curl pkgs.jq pkgs.util-linux pkgs.diffutils ];
+      text = ''
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+
+        # a binary target is launched directly, not through a container
+        bin=$(DRY_RUN=1 bash scripts/sync-start.sh preprod 18181 /opt/fixture/bin/cardano-utxo)
+        case "$bin" in
+          "command=/opt/fixture/bin/cardano-utxo --network preprod "*) ;;
+          *) echo "launch-matches-run: binary launch is '$bin'" >&2; exit 1 ;;
+        esac
+
+        # The recorded launches are discovered; an empty set proves nothing.
+        mapfile -t recorded < <(find docs/results -mindepth 2 -maxdepth 2 -name 'address-tree-run.env' | sort)
+        if [ "''${#recorded[@]}" -eq 0 ]; then
+          echo "launch-matches-run: no recorded launch under docs/results" >&2
+          exit 1
+        fi
+        # both named runs must have their launch recorded
+        for need in mainnet preprod; do
+          if [ ! -s "docs/results/$need/address-tree-run.env" ]; then
+            echo "launch-matches-run: no recorded launch for $need" >&2
+            exit 1
+          fi
+        done
+
+        for env in "''${recorded[@]}"; do
+          net=$(basename "$(dirname "$env")")
+          want=$(grep '^command=' "$env")
+          image=$(sed -n 's/^image=\([^ ]*\) id=.*/\1/p' "$env")
+          port=$(printf '%s' "$want" | sed -n 's/.* -p 127\.0\.0\.1:\([0-9]*\):8080 .*/\1/p')
+          if [ -z "$image" ] || [ -z "$port" ]; then
+            echo "launch-matches-run: $env lacks an image or a port" >&2
+            exit 1
+          fi
+          got=$(DRY_RUN=1 bash scripts/sync-start.sh "$net" "$port" "$image")
+          if [ "$got" != "$want" ]; then
+            echo "launch-matches-run: $net launch differs from the recorded one" >&2
+            printf 'recorded: %s\nrecipe:   %s\n' "$want" "$got" >&2
+            exit 1
+          fi
+          # control: a different port must be seen as a different launch
+          other=$(DRY_RUN=1 bash scripts/sync-start.sh "$net" "$((port + 1))" "$image")
+          if [ "$other" = "$want" ]; then
+            echo "launch-matches-run: the comparison cannot tell two launches apart" >&2
+            exit 1
+          fi
+          echo "launch-matches-run: $net launch equals the recorded command line"
+        done
+
+        # network names are restricted before they enter a path
+        for bad in "../etc" "mainnet/../x" "testnet" ""; do
+          if DRY_RUN=1 bash scripts/sync-start.sh "$bad" 18180 image:tag 2>"$work/err"; then
+            echo "launch-matches-run: network '$bad' was accepted" >&2
+            exit 1
+          fi
+          grep -qF "unknown network" "$work/err"
+        done
+
+        # the launch itself, with a stand-in binary and a short sampling interval
+        fake=$work/fake-bin
+        printf '#!%s\n' "${pkgs.bash}/bin/bash" >"$fake"
+        cat >>"$fake" <<'FAKE'
+        db=
+        while [ $# -gt 0 ]; do
+          case $1 in
+            --db-path) db=$2; shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        mkdir -p "$db"
+        sleep 6
+        FAKE
+        chmod +x "$fake"
+        wait_ended() {
+          for _ in $(seq 1 80); do
+            grep -q '^end_utc=' "$1/run.env" && return 0
+            sleep 0.5
+          done
+          return 1
+        }
+        LOCKNESS_FIXTURES=1 SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano MIN_FREE_GB=0 SAMPLE_INTERVAL_S=1 \
+          bash scripts/sync-start.sh preview 18999 "$fake" >"$work/start.out"
+        run=$work/root/preview
+        grep -q '^binary=' "$run/run.env"
+        grep -q "^command=$fake --network preview " "$run/run.env"
+        grep -Eq '^proc_start=[0-9]+$' "$run/run.env"
+        wait_ended "$run"
+        test "$(head -n 1 "$run/samples.tsv" | awk -F'\t' '{ print NF " " $NF }')" = "11 last_block_point"
+        rows=$(($(wc -l <"$run/samples.tsv") - 1))
+        if [ "$rows" -lt 2 ]; then
+          echo "launch-matches-run: the sampler wrote $rows rows" >&2
+          exit 1
+        fi
+        awk -F'\t' 'NR > 1 && NF != 11 { bad = 1 } END { exit bad }' "$run/samples.tsv"
+        echo "launch-matches-run: a started run is sampled with eleven columns ($rows rows)"
+        if LOCKNESS_FIXTURES=1 SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano SAMPLE_INTERVAL_S=1 bash scripts/sync-start.sh preview 18999 "$fake" 2>"$work/err"; then
+          echo "launch-matches-run: a second launch over an existing database was accepted" >&2
+          exit 1
+        fi
+        grep -qF "refusing" "$work/err"
+
+        # a path override outside the allowed roots is refused before anything is written
+        if env -u LOCKNESS_FIXTURES SIZING_ROOT="$work/elsewhere" bash scripts/sync-start.sh preview 18997 "$fake" 2>"$work/err"; then
+          echo "launch-matches-run: a launch wrote outside the allowed roots" >&2
+          exit 1
+        fi
+        grep -qF "outside the allowed" "$work/err"
+        test ! -e "$work/elsewhere"
+        echo "launch-matches-run: a path override outside the allowed roots is refused"
+
+        # a volume below the free-space floor stops the run it started: INT first, then TERM
+        LOCKNESS_FIXTURES=1 SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano MIN_FREE_GB=999999999 SAMPLE_INTERVAL_S=1 STOP_GRACE_S=2 \
+          bash scripts/sync-start.sh preprod 18998 "$fake" >"$work/start.out"
+        wait_ended "$work/root/preprod"
+        grep -q '^[0-9TZ:-]* STOP free=' "$work/root/preprod/run.env"
+        grep -q 'STOP signal=INT pid=' "$work/root/preprod/run.env"
+        grep -q 'STOPPED pid=[0-9]* after signal=TERM' "$work/root/preprod/run.env"
+        echo "launch-matches-run: the free-space floor stops the recorded process"
+
+        # a process that ignores INT and TERM is killed, and every step is recorded
+        stubborn=$work/stubborn-bin
+        printf '#!%s\n' "${pkgs.bash}/bin/bash" >"$stubborn"
+        cat >>"$stubborn" <<'STUBBORN'
+        trap "" INT TERM
+        db=
+        while [ $# -gt 0 ]; do
+          case $1 in
+            --db-path) db=$2; shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        mkdir -p "$db"
+        while :; do sleep 1; done
+        STUBBORN
+        chmod +x "$stubborn"
+        LOCKNESS_FIXTURES=1 SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano MIN_FREE_GB=999999999 SAMPLE_INTERVAL_S=1 STOP_GRACE_S=2 \
+          bash scripts/sync-start.sh mainnet 18996 "$stubborn" >"$work/start.out"
+        wait_ended "$work/root/mainnet"
+        for step in 'STOP signal=INT pid=' 'STOP signal=TERM pid=' 'STOP signal=KILL pid=' 'STOPPED pid=[0-9]* after signal=KILL'; do
+          grep -q "$step" "$work/root/mainnet/run.env"
+        done
+        stubborn_pid=$(sed -n 's/^pid=//p' "$work/root/mainnet/run.env")
+        if kill -0 "$stubborn_pid" 2>/dev/null; then
+          echo "launch-matches-run: the stand-in that ignores INT and TERM is still running" >&2
+          exit 1
+        fi
+        echo "launch-matches-run: a process that ignores INT and TERM is killed, every step recorded"
+
+        echo "launch-matches-run: ''${#recorded[@]} recorded launches reproduced"
+      '';
+    };
+
+    recipes-on-fixtures = {
+      runtimeInputs = [
+        pkgs.jq
+        pkgs.gawk
+        pkgs.curl
+        pkgs.coreutils
+        pkgs.gnugrep
+        pkgs.findutils
+        pkgs.diffutils
+        pkgs.python3
+      ];
+      text = ''
+        work=$(mktemp -d)
+        server_pid=
+        stop_server() {
+          if [ -n "$server_pid" ]; then
+            kill "$server_pid" 2>/dev/null || true
+            wait "$server_pid" 2>/dev/null || true
+            server_pid=
+          fi
+        }
+        trap 'stop_server; rm -rf "$work"' EXIT
+        hash_d=$(printf 'd%.0s' $(seq 1 64))
+
+        start_server() {  # dir mode(static|moving)
+          rm -f "$work/port"
+          python3 ${fixtureServer} "$1" "$work/port" "$2" &
+          server_pid=$!
+          for _ in $(seq 1 50); do
+            [ -s "$work/port" ] && break
+            sleep 0.1
+          done
+          test -s "$work/port"
+          API_URL="http://127.0.0.1:$(cat "$work/port")"
+          export API_URL
+        }
+
+        results=$work/results
+        root=$work/root
+        api=$work/api
+        mkdir -p "$results/preprod" "$root/preprod/db" "$api"
+        jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk"}}}' >"$results/host.json"
+        head -c 1000000 /dev/zero >"$root/preprod/db/data"
+        printf 'network=preprod\nstart_utc=2026-12-08T19:09:21Z\nstart_epoch=1796756961\nimage=ghcr.io/example/fixture:abc id=sha256:fixture\ncommand=docker run fixture\npid=4242\nproc_start=777\n' >"$root/preprod/run.env"
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\n' >"$root/preprod/samples.tsv"
+        row() { printf '%s\t%s\t%s\t%s\t%s\t-\t-\t%s\t196\t%s\n' "$@" >>"$root/preprod/samples.tsv"; }
+        row 2026-12-08T19:09:21Z 0 100 100 10 1000 '{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}'
+        row 2026-12-08T19:10:21Z 60 2000 2500 6000 1073741824 '{"processedSlot":95,"ready":false,"slotsBehind":5,"tipSlot":100}'
+        cp "$root/preprod/samples.tsv" "$work/samples-before-ready.tsv"
+        row 2026-12-08T19:11:21Z 120 3000 3500 12000 2147483648 '{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}'
+        row 2026-12-08T19:12:21Z 180 3100 3600 18000 2200000000 '{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}'
+        printf '{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}' >"$api/ready"
+        jq -n --arg h "$hash_d" '{lastBlockPoint: "\($h)@101", syncPhase: "synced", utxoChangesCount: 7}' >"$api/metrics"
+
+        LOCKNESS_FIXTURES=1
+        SIZING_ROOT=$root
+        RESULTS_DIR=$results
+        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR
+        start_server "$api" static
+
+        # the files of a result directory, to prove that a refusal replaced none of them
+        sums() { (cd "$results/preprod" && sha256sum -- * | sort); }
+        listing=$results/preprod/address-tree-block-listing.raw
+
+        # sync-summary, a run that reached the tip. The samples of the running syncs
+        # carry no block hash, so the point of the first ready sample is resolved
+        # from /merkle-roots, and the response used is kept; the later point /metrics
+        # reports must not be attached.
+        hash_e=$(printf 'e%.0s' $(seq 1 64))
+        hash_f=$(printf 'f%.0s' $(seq 1 64))
+        jq -n --arg d "$hash_d" --arg e "$hash_e" --arg f "$hash_f" '[{blockHash: $f, merkleRoot: $f, slotNo: 99}, {blockHash: $e, merkleRoot: $f, slotNo: 100}, {blockHash: $d, merkleRoot: $f, slotNo: 101}]' >"$api/merkle-roots"
+        bash scripts/sync-summary.sh preprod
+        r=$results/preprod/address-tree-sync.json
+        jq -e --arg h "$hash_e" '
+          .status == "measured" and .recipe == "sync-summary preprod" and .part == "address-tree"
+          and .hardware == "fixture-host" and .chain_point == {slot: 100, block_hash: $h}
+          and .chain_point_source == "block-listing"
+          and .duration_s == 120 and .duration_resolution_s == 60 and .peak_rss_kb == 3500 and .cpu_seconds == 120
+          and .db_bytes == 2147483648 and .ready_processed_slot == 100
+          and .started_utc == "2026-12-08T19:09:21Z"' "$r" >/dev/null
+        cmp "$root/preprod/run.env" "$results/preprod/address-tree-run.env"
+        cmp "$root/preprod/samples.tsv" "$results/preprod/address-tree-samples.tsv"
+        jq -e '(.raw | map(.file)) == ["address-tree-run.env", "address-tree-samples.tsv", "address-tree-block-listing.raw"]' "$r" >/dev/null
+        for f in $(jq -r '.raw[].file' "$r"); do
+          want=$(jq -r --arg f "$f" '.raw[] | select(.file == $f) | .sha256' "$r")
+          test "$(sha256sum "$results/preprod/$f" | cut -d' ' -f1)" = "$want"
+        done
+
+        # the result and the report work together: a fallback summary must not break the report
+        jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$results/pending.json"
+        printf '<!-- report:begin preprod -->\n<!-- report:end preprod -->\n<!-- report:begin mainnet -->\n<!-- report:end mainnet -->\n' >"$work/seam-page.md"
+        bash scripts/report.sh --results "$results" --page "$work/seam-page.md"
+        grep -F '| Address tree | 2.0 min (up to 60 s late) [^preprod-address-tree-sync] |' "$work/seam-page.md" >/dev/null
+        grep -F '[^preprod-address-tree-sync]: ' "$work/seam-page.md" | grep -Fq "resolved afterwards from the block listing of the service"
+        rm "$results/pending.json"
+        cmp "$api/merkle-roots" "$listing"
+        echo "ok   sync-summary measured, readiness point resolved from the kept block listing"
+
+        # a sampler that records the point with every sample is used without any lookup
+        mv "$api/merkle-roots" "$work/merkle-roots.kept"
+        cp "$root/preprod/samples.tsv" "$work/samples-legacy.tsv"
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n' >"$root/preprod/samples.tsv"
+        row11() { printf '%s\t%s\t%s\t%s\t%s\t-\t-\t%s\t196\t%s\t%s\n' "$@" >>"$root/preprod/samples.tsv"; }
+        row11 2026-12-08T19:10:21Z 60 2000 2500 6000 1073741824 '{"processedSlot":95,"ready":false,"slotsBehind":5,"tipSlot":100}' "$hash_d@95"
+        row11 2026-12-08T19:11:21Z 120 3000 3500 12000 2147483648 '{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}' "$hash_f@100"
+        row11 2026-12-08T19:12:21Z 180 3100 3600 18000 2200000000 '{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}' "$hash_d@101"
+        bash scripts/sync-summary.sh preprod
+        jq -e --arg h "$hash_f" '.status == "measured" and .chain_point == {slot: 100, block_hash: $h} and .chain_point_source == "sample" and .duration_s == 120' "$r" >/dev/null
+        test ! -e "$listing"
+        echo "ok   sync-summary uses the point recorded with the first ready sample"
+
+        # a recorded point at another slot than the sample reports is not that sample's point
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n' >"$root/preprod/samples.tsv"
+        row11 2026-12-08T19:10:21Z 60 2000 2500 6000 1073741824 '{"processedSlot":95,"ready":false,"slotsBehind":5,"tipSlot":100}' "$hash_d@95"
+        row11 2026-12-08T19:11:21Z 120 3000 3500 12000 2147483648 '{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}' "$hash_d@101"
+        cp "$work/merkle-roots.kept" "$api/merkle-roots"
+        bash scripts/sync-summary.sh preprod
+        jq -e --arg h "$hash_e" '.chain_point == {slot: 100, block_hash: $h} and .chain_point_source == "block-listing"' "$r" >/dev/null
+        cmp "$api/merkle-roots" "$listing"
+        echo "ok   sync-summary falls back to the block listing when the recorded point is at another slot"
+
+        # neither a matching recorded point nor a listing entry: no result, and nothing replaced
+        rm -f "$api/merkle-roots"
+        before=$(sums)
+        if bash scripts/sync-summary.sh preprod 2>"$work/err"; then
+          echo "FAIL sync-summary accepted a readiness point it cannot establish" >&2
+          exit 1
+        fi
+        test "$(sums)" = "$before"
+        grep -qF "chain point at readiness" "$work/err"
+        echo "ok   sync-summary refuses when the readiness point cannot be established, replacing nothing"
+
+        # the bound on the readiness time starts at the last sample that readably said not ready
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n' >"$root/preprod/samples.tsv"
+        row11 2026-12-08T19:09:21Z 0 100 100 10 1000 '{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}' "$hash_d@10"
+        row11 2026-12-08T19:10:21Z 60 2000 2500 6000 1073741824 '-' "-"
+        row11 2026-12-08T19:11:21Z 120 3000 3500 12000 2147483648 '{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}' "$hash_f@100"
+        bash scripts/sync-summary.sh preprod
+        jq -e '.status == "measured" and .duration_s == 120 and .duration_resolution_s == 120' "$r" >/dev/null
+        echo "ok   sync-summary bounds the readiness time from the last readable not-ready sample"
+
+        # paths outside the allowed roots are refused before anything is written
+        before=$(sums)
+        if env -u LOCKNESS_FIXTURES bash scripts/sync-summary.sh preprod 2>"$work/err"; then
+          echo "FAIL sync-summary wrote outside the allowed roots" >&2
+          exit 1
+        fi
+        grep -qF "outside the allowed" "$work/err"
+        test "$(sums)" = "$before"
+        if env -u LOCKNESS_FIXTURES RESULTS_DIR="$work/elsewhere" bash scripts/host-facts.sh 2>"$work/err"; then
+          echo "FAIL host-facts wrote outside the allowed roots" >&2
+          exit 1
+        fi
+        grep -qF "outside the allowed" "$work/err"
+        test ! -e "$work/elsewhere"
+        echo "ok   a path override outside the allowed roots is refused"
+
+        # sync-summary, a run that has not reached the tip: a state, never a duration
+        cp "$work/samples-before-ready.tsv" "$root/preprod/samples.tsv"
+        bash scripts/sync-summary.sh preprod
+        jq -e --arg h "$hash_d" '
+          .status == "in-progress" and .processed_slot == 95 and .elapsed_s == 60
+          and .chain_point == {slot: 101, block_hash: $h}
+          and (has("duration_s") | not) and (has("peak_rss_kb") | not)
+          and (.slots_per_s > 1.41 and .slots_per_s < 1.42)' "$r" >/dev/null
+        test ! -e "$listing"
+        echo "ok   sync-summary in progress carries slot, rate and elapsed time, no duration"
+
+        # a first sample taken before the service knew its slot (null) is not a reading
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\n' >"$root/preprod/samples.tsv"
+        row 2026-12-08T19:09:21Z 0 100 100 10 1000 '{"processedSlot":null,"ready":false,"slotsBehind":null,"tipSlot":null}'
+        row 2026-12-08T19:10:21Z 60 2000 2500 6000 1073741824 '{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}'
+        row 2026-12-08T19:11:21Z 120 2100 2600 7000 1073741825 '{"processedSlot":70,"ready":false,"slotsBehind":30,"tipSlot":100}'
+        bash scripts/sync-summary.sh preprod
+        jq -e '.status == "in-progress" and .processed_slot == 70 and .elapsed_s == 120 and .slots_per_s == 1' "$r" >/dev/null
+        echo "ok   sync-summary ignores a sample the service did not answer"
+
+        # tip-footprint at the tip: memory is read from the recorded process, between two equal points
+        mkdir -p "$work/proc/4242"
+        awk 'BEGIN { printf "4242 (fixture) S"; for (i = 4; i <= 52; i++) printf " %d", (i == 22 ? 777 : 0); print "" }' >"$work/proc/4242/stat"
+        printf 'Name:\tfixture\nVmHWM:\t    4300 kB\nVmRSS:\t    4200 kB\n' >"$work/proc/4242/status"
+        PROC_DIR=$work/proc
+        export PROC_DIR
+        bash scripts/tip-footprint.sh preprod
+        t=$results/preprod/address-tree-tip.json
+        want_db=$(du -sb "$root/preprod/db" | cut -f1)
+        jq -e --arg h "$hash_d" --argjson db "$want_db" '
+          .status == "measured" and .recipe == "tip-footprint preprod" and .rss_kb == 4200 and .hwm_kb == 4300
+          and .process_id == 4242 and .db_bytes == $db and .utxo_changes_count == 7 and (has("leaf_count") | not)
+          and .chain_point == {slot: 101, block_hash: $h} and .hardware == "fixture-host"' "$t" >/dev/null
+        echo "ok   tip-footprint measured, memory from the recorded process"
+
+        # a process that is not the recorded one is not the service: no result, nothing replaced
+        before=$(sums)
+        sed -i 's/ 777 / 778 /' "$work/proc/4242/stat"
+        if bash scripts/tip-footprint.sh preprod 2>"$work/err"; then
+          echo "FAIL tip-footprint read the memory of a process that is not the recorded service" >&2
+          exit 1
+        fi
+        grep -qF "is not the service this run recorded" "$work/err"
+        test "$(sums)" = "$before"
+        sed -i 's/ 778 / 777 /' "$work/proc/4242/stat"
+        echo "ok   tip-footprint refuses a process that does not match the run record"
+
+        # a tip that never holds still while the footprint is read yields no footprint
+        stop_server
+        start_server "$api" moving
+        if TIP_ATTEMPTS=3 bash scripts/tip-footprint.sh preprod 2>"$work/err"; then
+          echo "FAIL tip-footprint recorded a footprint over a moving tip" >&2
+          exit 1
+        fi
+        grep -qF "the tip moved during each of 3 attempts" "$work/err"
+        test "$(sums)" = "$before"
+        stop_server
+        start_server "$api" static
+        echo "ok   tip-footprint refuses when the point moves during every attempt"
+
+        # tip-footprint while syncing: a state, never a footprint
+        printf '{"processedSlot":95,"ready":false,"slotsBehind":5,"tipSlot":100}' >"$api/ready"
+        bash scripts/tip-footprint.sh preprod
+        jq -e '.status == "in-progress" and .processed_slot == 95 and (has("db_bytes") | not) and (has("rss_kb") | not)' "$t" >/dev/null
+        echo "ok   tip-footprint in progress carries no footprint"
+        printf '{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}' >"$api/ready"
+
+
+        # request-sample: n of m outputs drawn, statistics from the answered ones only
+        : >"$work/outputs.txt"
+        for i in 1 2 3 4; do
+          tx=$(printf "%064d" 0 | tr 0 "$i")
+          printf '%s#%s addr_fixture%s\n' "$tx" "$i" "$i" >>"$work/outputs.txt"
+          mkdir -p "$api/proof/$tx" "$api/utxos-by-address"
+          head -c "$((1000 * i))" /dev/zero >"$api/proof/$tx/$i"
+          head -c "$((100 * i))" /dev/zero >"$api/utxos-by-address/addr_fixture$i"
+        done
+        SAMPLE_SOURCE="fixture list"
+        SEED=7
+        export SAMPLE_SOURCE SEED
+        bash scripts/request-sample.sh preprod 2 "$work/outputs.txt"
+        q=$results/preprod/address-tree-requests.json
+        want_sha=$(sha256sum "$work/outputs.txt" | cut -d' ' -f1)
+        jq -e --arg h "$hash_d" --arg sha "$want_sha" '
+          .status == "measured" and .outputs == 2 and (.drawn | length) == 2 and ((.drawn | unique | length) == 2)
+          and .answered == 2 and .not_live == 0
+          and .source == "fixture list" and .list_sha256 == $sha and .seed == 7
+          and .chain_point == {slot: 101, block_hash: $h} and .chain_point_after == {slot: 101, block_hash: $h}
+          and .hardware == "fixture-host"
+          and (.proof.latency_ms | .p50 <= .p90 and .p90 <= .p99 and .p99 <= .max and .p50 >= 0)
+          and (.utxos_by_address.latency_ms | .p50 <= .p90 and .p90 <= .p99 and .p99 <= .max and .p50 >= 0)' "$q" >/dev/null
+        mapfile -t drawn < <(jq -r '.drawn[]' "$q")
+        for d in "''${drawn[@]}"; do
+          grep -qxF -- "$d" <(cut -d' ' -f1 "$work/outputs.txt")
+        done
+        # nearest-rank statistics from the sizes of what was drawn
+        proof_sizes=$(for d in "''${drawn[@]}"; do i=''${d##*#}; echo "$((1000 * i))"; done | sort -n | paste -sd' ')
+        read -r lo hi <<<"$proof_sizes"
+        jq -e --argjson lo "$lo" --argjson hi "$hi" '.proof.bytes == {p50: $lo, p90: $hi, p99: $hi, max: $hi}' "$q" >/dev/null
+        raw=$results/preprod/address-tree-requests.tsv
+        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" '.raw == [{file: "address-tree-requests.tsv", sha256: $sha}]' "$q" >/dev/null
+        test "$(wc -l <"$raw")" -eq 5
+        echo "ok   request-sample measured from the drawn outputs (proof bytes $lo and $hi)"
+
+        # an output the service no longer holds (404) is counted, never timed or sized
+        first_tx=$(cut -d'#' -f1 "$work/outputs.txt" | head -n 1)
+        mv "$api/proof/$first_tx" "$work/hidden-proof"
+        bash scripts/request-sample.sh preprod 4 "$work/outputs.txt"
+        jq -e '
+          .status == "measured" and .outputs == 4 and .answered == 3 and .not_live == 1
+          and .proof.samples == 3 and .utxos_by_address.samples == 3
+          and .proof.bytes == {p50: 3000, p90: 4000, p99: 4000, max: 4000}
+          and .utxos_by_address.answer_bytes == {p50: 300, p90: 400, p99: 400, max: 400}' "$q" >/dev/null
+        test "$(wc -l <"$raw")" -eq 8
+        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" '.raw[0].sha256 == $sha' "$q" >/dev/null
+        mv "$work/hidden-proof" "$api/proof/$first_tx"
+        echo "ok   request-sample counts a 404 as not live and leaves it out of every statistic"
+
+        # any other non-200 answer yields no number and no result
+        rm -f "$q"
+        tx5=$(printf "%064d" 0 | tr 0 5)
+        mkdir -p "$api/proof/$tx5"
+        head -c 10 /dev/zero >"$api/proof/$tx5/5"
+        printf '%s#5 addr_broken\n' "$tx5" >"$work/outputs-broken.txt"
+        if bash scripts/request-sample.sh preprod 1 "$work/outputs-broken.txt" 2>"$work/err"; then
+          echo "FAIL request-sample accepted a 500 answer" >&2
+          exit 1
+        fi
+        test ! -e "$q"
+        grep -q '500' "$work/err"
+        echo "ok   request-sample refuses a non-200, non-404 answer"
+
+        # a transfer that curl reports as failed or truncated is never an answer
+        tx6=$(printf "%064d" 0 | tr 0 6)
+        mkdir -p "$api/proof/$tx6"
+        head -c 10 /dev/zero >"$api/proof/$tx6/6"
+        printf '%s#6 addr_truncated\n' "$tx6" >"$work/outputs-truncated.txt"
+        before=$(sums)
+        if bash scripts/request-sample.sh preprod 1 "$work/outputs-truncated.txt" 2>"$work/err"; then
+          echo "FAIL request-sample counted a truncated transfer as an answer" >&2
+          exit 1
+        fi
+        grep -q 'curl exit' "$work/err"
+        test "$(sums)" = "$before"
+        echo "ok   request-sample refuses a truncated transfer, replacing nothing"
+
+        # a tip that moves during the sample is reported with both points and no statistics
+        stop_server
+        start_server "$api" moving
+        bash scripts/request-sample.sh preprod 2 "$work/outputs.txt"
+        jq -e '
+          .status == "tip-moved" and .chain_point.slot == 1001 and .chain_point_after.slot == 1002
+          and (has("proof") | not) and (has("utxos_by_address") | not)' "$q" >/dev/null
+        echo "ok   request-sample reports a moved tip with both points and no sizes"
+        stop_server
+        start_server "$api" static
+
+        # a service not at the tip: a state, never an answer size
+        printf '{"processedSlot":95,"ready":false,"slotsBehind":5,"tipSlot":100}' >"$api/ready"
+        bash scripts/request-sample.sh preprod 2 "$work/outputs.txt"
+        jq -e '.status == "in-progress" and .processed_slot == 95 and (has("proof") | not)' "$q" >/dev/null
+        test ! -e "$raw"
+        echo "ok   request-sample while syncing carries no sizes"
+
+        # the source of the list is stated
+        unset SAMPLE_SOURCE
+        if bash scripts/request-sample.sh preprod 2 "$work/outputs.txt" 2>"$work/err"; then
+          echo "FAIL request-sample accepted a list without a stated source" >&2
+          exit 1
+        fi
+        grep -qF "SAMPLE_SOURCE" "$work/err"
+        SAMPLE_SOURCE="fixture list"
+        export SAMPLE_SOURCE
+        echo "ok   request-sample requires the source of the list"
+
+        # network names are restricted before they enter a path
+        for recipe in sync-summary tip-footprint; do
+          if bash scripts/$recipe.sh "../preprod" 2>"$work/err"; then
+            echo "FAIL $recipe accepted a path-like network" >&2
+            exit 1
+          fi
+          grep -qF "unknown network" "$work/err"
+        done
+        if bash scripts/request-sample.sh "../preprod" 2 "$work/outputs.txt" 2>"$work/err"; then
+          echo "FAIL request-sample accepted a path-like network" >&2
+          exit 1
+        fi
+        grep -qF "unknown network" "$work/err"
+        echo "recipes-on-fixtures: all fixture cases behave as stated"
+      '';
+    };
+  };
+
+  mkApp = name: { runtimeInputs, text }:
+    pkgs.writeShellApplication {
+      inherit name text runtimeInputs;
+      # jq and awk programs are single-quoted on purpose
+      excludeShellChecks = [ "SC2016" ];
+    };
+
+  mkCheck = name: spec:
+    let app = mkApp name spec;
+    in pkgs.runCommand name { } ''
+      set -euo pipefail
+      cd ${src}
+      ${pkgs.lib.getExe app}
+      touch $out
+    '';
+
+  apps = builtins.mapAttrs mkApp scripts;
+in
+(builtins.mapAttrs mkCheck scripts) // { inherit apps; }

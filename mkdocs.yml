@@ -1,0 +1,16 @@
+site_name: Lockness ledger provider
+site_description: The time and space it takes to serve the Lockness chain-reading seam with evidence
+site_url: https://lambdasistemi.github.io/lockness-ledgers/
+repo_url: https://github.com/lambdasistemi/lockness-ledgers
+theme:
+  name: terminal
+  palette: default
+nav:
+  - Home: index.md
+  - Sizing report: sizing.md
+plugins:
+  - search
+markdown_extensions:
+  - tables
+  - footnotes
+  - admonition
