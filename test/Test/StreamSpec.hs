@@ -127,7 +127,8 @@ spec = describe "the change stream and the statistics" $ do
     it "cuts everything when the slot is below the first block" $
         withTempDirectory $ \dir -> do
             write dir 0 4
-            readFile (statsPath dir) >>= (`shouldSatisfy` (not . null))
+            statsBefore <- readFile (statsPath dir)
+            length statsBefore `shouldSatisfy` (> 0)
             cutAfter dir 0
             readFile (changeStreamPath dir) >>= (`shouldBe` "")
             readFile (statsPath dir) >>= (`shouldBe` "")
