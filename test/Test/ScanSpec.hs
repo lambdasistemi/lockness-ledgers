@@ -11,7 +11,7 @@ import Control.Monad.IO.Class (liftIO)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
-import Data.List (sort, sortOn)
+import Data.List (isInfixOf, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Set qualified as Set
@@ -320,7 +320,7 @@ spec = describe "the archive database" $ do
                 withArchiveHandle (dir </> "db") noFilters 2160 $ \handle ->
                     applyBlocks handle False (take 2 runFixtures)
                 withArchiveHandle (dir </> "db") noFilters 2160 $ \handle -> do
-                    points <- ahRead handle resumePoints
+                    points <- ahRead handle (resumePoints 2160)
                     take 2 points
                         `shouldBe` reverse (map (rcPoint . located) (take 2 runFixtures))
         it "never advances over a block whose transaction did not commit" $
@@ -341,7 +341,7 @@ spec = describe "the archive database" $ do
                             )
                     (r :: Either Abort ()) `shouldBe` Left Abort
                 withArchiveHandle (dir </> "db") noFilters 2160 $ \handle -> do
-                    points <- ahRead handle resumePoints
+                    points <- ahRead handle (resumePoints 2160)
                     take 1 points `shouldBe` [rcPoint (located (runFixtures !! 1))]
                     rows <- ahRead handle (entries TxIndexCol)
                     length rows
@@ -349,6 +349,30 @@ spec = describe "the archive database" $ do
                     applyBlocks' handle (drop 2 runFixtures)
                     indexed <- ahRead handle (entries TxIndexCol)
                     length indexed `shouldBe` length (concatMap txsOf runFixtures)
+        it
+            "offers the newest blocks of the rollback coverage one after the other"
+            $ withTempArchive noFilters
+            $ \handle _ -> do
+                applyBlocks handle True runFixtures
+                points <- ahRead handle (resumePoints 3)
+                points
+                    `shouldBe` reverse (map (rcPoint . located) (drop 1 runFixtures))
+        it
+            "refuses an intersection below what the rollback log covers, and accepts the oldest it covers"
+            $ withTempDirectory
+            $ \dir ->
+                withArchiveHandle (dir </> "db") noFilters 2 $ \handle -> do
+                    applyBlocks handle True runFixtures
+                    let below = case rcPredecessor (located (runFixtures !! 0)) of
+                            After p -> bpSlot p
+                            AtOrigin -> 0
+                    checkIntersection handle (slotOf (located (runFixtures !! 0)))
+                    checkIntersection handle (slotOf (located (runFixtures !! 3)))
+                    r <- try (checkIntersection handle below)
+                    r
+                        `shouldSatisfy` either
+                            (\e -> "rollback" `isInfixOf` show (e :: IOError))
+                            (const False)
         forM_ [0, 1] $ \committed ->
             it
                 ( "restores the side files to exactly the committed length after a torn write, with "

@@ -21,6 +21,10 @@ module Lockness.Ledgers.Archive.Scan
     , ArchiveHandle (..)
     , withArchiveHandle
     , resumePoints
+    , checkIntersection
+    , validateScanConfig
+    , checkFreeSpace
+    , dueForSpaceCheck
     , reconcileStreams
 
       -- * Applying blocks
@@ -72,7 +76,7 @@ import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import Data.Word (Word32, Word64)
-import Database.KV.Cursor (Entry (..), lastEntry, prevEntry)
+import Database.KV.Cursor (Entry (..), lastEntry, prevEntry, seekKey)
 import Database.KV.Transaction
     ( RunTransaction (..)
     , delete
@@ -108,8 +112,8 @@ import Ouroboros.Consensus.HardFork.Combinator.AcrossEras
 import Ouroboros.Network.Block qualified as Network
 import Ouroboros.Network.Magic (NetworkMagic (..))
 import Ouroboros.Network.Point qualified as Network.Point
-import System.Directory (doesFileExist)
-import System.FilePath ((</>))
+import System.Directory (doesDirectoryExist, doesFileExist)
+import System.FilePath (takeDirectory, (</>))
 import System.Process (readProcess)
 
 -- | Where a scan of an empty database begins.
@@ -343,22 +347,16 @@ rollbackEngine target engine =
 
 -- Resume points ---------------------------------------------------------
 
-{- | The newest applied blocks, then older ones at intervals, newest
-first, as points to offer the node.
+{- | The newest applied blocks, one after the other, newest first, as the
+points to offer the node: as many as the rollback log can undo.
 -}
-resumePoints :: ArchiveTx cf op [BlockPoint]
-resumePoints = iterating BlocksCol (lastEntry >>= go (0 :: Int) [])
+resumePoints :: Int -> ArchiveTx cf op [BlockPoint]
+resumePoints count = iterating BlocksCol (lastEntry >>= go count)
   where
-    limit = 4000
-    go _ acc Nothing = pure (reverse acc)
-    go n acc (Just Entry{entryKey = slot, entryValue = row})
-        | n >= limit = pure (reverse acc)
-        | otherwise = do
-            let acc'
-                    | n < 8 || n `mod` 250 == 0 =
-                        BlockPoint slot (brHash row) : acc
-                    | otherwise = acc
-            prevEntry >>= go (n + 1) acc'
+    go 0 _ = pure []
+    go _ Nothing = pure []
+    go n (Just Entry{entryKey = slot, entryValue = row}) =
+        (BlockPoint slot (brHash row) :) <$> (prevEntry >>= go (n - 1 :: Int))
 
 -- The archive as one handle -------------------------------------------------
 
@@ -426,6 +424,8 @@ and otherwise only when the connection ends.
 -}
 runScan :: ScanConfig -> IO ScanSummary
 runScan cfg = do
+    either (ioError . userError) pure (validateScanConfig cfg)
+    checkFreeSpace (scDatabase cfg) (scDiskFloorBytes cfg)
     started <- getCurrentTime
     counters <- newIORef (Counters 0 0 0 Nothing Nothing)
     reached <- newIORef False
@@ -478,7 +478,7 @@ scanWith
     -> IORef Bool
     -> IO ()
 scanWith cfg handle counters reached = do
-    points <- ahRead handle resumePoints
+    points <- ahRead handle (resumePoints (scSecurityParam cfg + 1))
     let populated = not (null points)
         offered
             | populated = headerPointOf <$> points
@@ -532,8 +532,10 @@ intersector session populated =
                             "chain-sync intersected at the origin over a \
                             \database that holds blocks"
                     | otherwise -> pure ()
-                Network.Point (Network.Point.At p) ->
-                    rewind session (Network.unSlotNo (Network.Point.blockPointSlot p))
+                Network.Point (Network.Point.At p) -> do
+                    let slot = Network.unSlotNo (Network.Point.blockPointSlot p)
+                    checkIntersection (seHandle session) slot
+                    rewind session slot
             writeIORef (seLast session) (predecessorOf point)
             pure (follower session)
         , intersectNotFound =
@@ -580,6 +582,9 @@ rollForwardBlock session block tip = do
     predecessor <- readIORef (seLast session)
     writeIORef (seLast session) (After point)
     unless (bfIsBoundary facts) $ do
+        applied <- cBlocks <$> readIORef (seCounters session)
+        when (dueForSpaceCheck applied) $
+            checkFreeSpace (scDatabase cfg) (scDiskFloorBytes cfg)
         sides <- appendBlock (seStreams session) facts
         ahApply
             (seHandle session)
@@ -612,13 +617,6 @@ reportProgress session point tip = do
         let seconds = realToFrac (diffUTCTime now lastTime) :: Double
             rate = fromIntegral (cBlocks c - lastBlocks) / max 0.001 seconds
         writeIORef (seProgress session) (now, cBlocks c)
-        free <- freeBytes (scDatabase (seConfig session))
-        when (free < scDiskFloorBytes (seConfig session)) $
-            ioError . userError $
-                "the free space of the database volume is "
-                    <> show free
-                    <> " bytes, below the floor of "
-                    <> show (scDiskFloorBytes (seConfig session))
         scLog
             (seConfig session)
             ( "slot "
@@ -688,3 +686,59 @@ committedSides :: ArchiveTx cf op SideLengths
 committedSides = do
     newest <- iterating BlocksCol lastEntry
     pure (maybe (SideLengths 0 0) (brSides . entryValue) newest)
+
+{- | Refuse an intersection the rollback log cannot serve: every block
+above the point needs its stored inverse.
+-}
+checkIntersection :: ArchiveHandle -> Word64 -> IO ()
+checkIntersection handle target = do
+    gap <- ahRead handle $ do
+        above <- iterating BlocksCol (seekKey (target + 1))
+        case above of
+            Nothing -> pure Nothing
+            Just Entry{entryKey = slot} -> do
+                row <- query RollbackCol slot
+                pure $ case row of
+                    Just RollbackPoint{rpMeta = Just _} -> Nothing
+                    _ -> Just slot
+    forM_ gap $ \slot ->
+        ioError . userError $
+            "intersection at slot "
+                <> show target
+                <> " is below the rollback coverage: the block at slot "
+                <> show slot
+                <> " has no stored inverse"
+
+-- | Refuse a configuration the scan cannot honour.
+validateScanConfig :: ScanConfig -> Either String ()
+validateScanConfig cfg
+    | not (Set.null (afAddresses (scFilters cfg)))
+        && scStart cfg /= FromOrigin =
+        Left
+            "address filters need a scan from the origin: an output created at a selected address before the start point is not tracked, so the transactions that spend it would be missed"
+    | otherwise = Right ()
+
+-- | Refuse when the volume of a path has less free space than a floor.
+checkFreeSpace :: FilePath -> Integer -> IO ()
+checkFreeSpace path wanted = do
+    free <- freeBytes =<< nearestExisting path
+    when (free < wanted) $
+        ioError . userError $
+            "the free space of the volume of "
+                <> path
+                <> " is "
+                <> show free
+                <> " bytes, below the floor of "
+                <> show wanted
+
+-- | Whether the free space is checked before the block with this number.
+dueForSpaceCheck :: Word64 -> Bool
+dueForSpaceCheck n = n `mod` 256 == 0
+
+-- | The longest prefix of a path that exists, for questions about its volume.
+nearestExisting :: FilePath -> IO FilePath
+nearestExisting path = do
+    exists <- doesDirectoryExist path
+    if exists || parent == path then pure path else nearestExisting parent
+  where
+    parent = takeDirectory path
