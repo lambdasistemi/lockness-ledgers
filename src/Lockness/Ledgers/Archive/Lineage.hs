@@ -29,8 +29,22 @@ module Lockness.Ledgers.Archive.Lineage
     ) where
 
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.List (sort)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
-import Lockness.Ledgers.Archive.Fetch (ArchiveReader, FetchRefusal)
+import GHC.Clock (getMonotonicTime)
+import Lockness.Ledgers.Archive.Columns
+    ( AssetTxKey (..)
+    , TxLocation (..)
+    )
+import Lockness.Ledgers.Archive.Fetch
+    ( ArchiveReader (..)
+    , FetchRefusal (..)
+    , FetchedTx (..)
+    , fetchTransaction
+    )
 import Lockness.Ledgers.Archive.Node (NodeConnection)
 import Lockness.Ledgers.Archive.Types
 
@@ -87,8 +101,76 @@ walkLineage
     -> NodeConnection
     -> OutputRef
     -> IO LineageWalk
-walkLineage _ _ start =
-    pure (LineageWalk start Nothing [] (Broken (NoSuchOutput start)) 0 0)
+walkLineage reader node start = do
+    t0 <- getMonotonicTime
+    first <- fetchTransaction reader node (orTx start)
+    (links, asset, outcome, bytes) <- case first of
+        Left refusal -> pure ([], Nothing, Broken (LinkRefused refusal), 0)
+        Right fetched ->
+            case drop (fromIntegral (orIndex start)) (tfOutputs (ftxFact fetched)) of
+                out : _
+                    | ftxValid fetched ->
+                        case sort (ofAssets out) of
+                            asset : _ -> do
+                                (links, outcome, bytes) <-
+                                    follow asset fetched Nothing [] (BS.length (ftxBytes fetched))
+                                pure (links, Just asset, outcome, bytes)
+                            [] ->
+                                pure
+                                    ([], Nothing, Broken (NoAsset start), BS.length (ftxBytes fetched))
+                _ ->
+                    pure
+                        ( []
+                        , Nothing
+                        , Broken (NoSuchOutput start)
+                        , BS.length (ftxBytes fetched)
+                        )
+    t1 <- getMonotonicTime
+    pure (LineageWalk start asset (reverse links) outcome (t1 - t0) bytes)
+  where
+    follow asset fetched via acc bytes = do
+        let tx = ftxFact fetched
+            link =
+                LineageLink
+                    (tfId tx)
+                    (tlSlot (ftxLocation fetched))
+                    via
+            acc' = link : acc
+        if not (ftxValid fetched)
+            then pure (acc', Broken (InvalidLink (tfId tx)), bytes)
+            else
+                if asset `elem` tfMint tx
+                    then pure (acc', ReachedMint, bytes)
+                    else do
+                        found <- carrier asset tx (tfInputs tx) Nothing
+                        case found of
+                            Left broken -> pure (acc', Broken broken, bytes)
+                            Right (input, previous) -> do
+                                spentBy <- readSpentBy reader input
+                                if spentBy /= Just (tfId tx)
+                                    then pure (acc', Broken (NotSpentBy input (tfId tx) spentBy), bytes)
+                                    else
+                                        follow
+                                            asset
+                                            previous
+                                            (Just input)
+                                            acc'
+                                            (bytes + BS.length (ftxBytes previous))
+    -- the first input whose output carries the asset; an input that cannot be
+    -- fetched is remembered, and if none carries the asset it is the reason
+    carrier asset tx inputs unavailable = case inputs of
+        [] -> pure (Left (maybe (NoCarrier (tfId tx)) LinkRefused unavailable))
+        input : rest -> do
+            fetched <- fetchTransaction reader node (orTx input)
+            case fetched of
+                Left refusal -> carrier asset tx rest (Just (moreTelling refusal unavailable))
+                Right previous ->
+                    case drop (fromIntegral (orIndex input)) (tfOutputs (ftxFact previous)) of
+                        out : _
+                            | ftxValid previous
+                            , asset `elem` ofAssets out ->
+                                pure (Right (input, previous))
+                        _ -> carrier asset tx rest unavailable
 
 -- | What reading a checkpoint output back cost.
 data ReadbackSummary = ReadbackSummary
@@ -106,7 +188,25 @@ checkpointReadback
     -> NodeConnection
     -> OutputRef
     -> IO (Either LineageBreak ReadbackSummary)
-checkpointReadback _ _ checkpoint = pure (Left (NoSuchOutput checkpoint))
+checkpointReadback reader node checkpoint = do
+    t0 <- getMonotonicTime
+    fetched <- fetchTransaction reader node (orTx checkpoint)
+    t1 <- getMonotonicTime
+    pure $ case fetched of
+        Left refusal -> Left (LinkRefused refusal)
+        Right tx ->
+            case drop (fromIntegral (orIndex checkpoint)) (tfOutputs (ftxFact tx)) of
+                out : _
+                    | ftxValid tx ->
+                        Right
+                            ReadbackSummary
+                                { rbOutput = checkpoint
+                                , rbOutputBytes = fromIntegral (ofSize out)
+                                , rbTxBytes = BS.length (ftxBytes tx)
+                                , rbAssets = length (ofAssets out)
+                                , rbSeconds = t1 - t0
+                                }
+                _ -> Left (NoSuchOutput checkpoint)
 
 -- | What is wrong with a replay.
 data ReplayIssue
@@ -139,4 +239,65 @@ replayLineageSet
     -> NodeConnection
     -> ByteString
     -> IO ReplaySummary
-replayLineageSet _ _ _ = pure (ReplaySummary 0 0 0 [] False 0)
+replayLineageSet reader node policy = do
+    t0 <- getMonotonicTime
+    keys <- readAssetsOfPolicy reader policy
+    let byAsset :: Map AssetId [(Word64, TxId)]
+        byAsset =
+            Map.map sort $
+                Map.fromListWith
+                    (<>)
+                    [ (AssetId (atkPolicy k) (atkName k), [(atkSlot k, atkTx k)])
+                    | k <- keys
+                    ]
+    results <- mapM replayAsset (Map.toList byAsset)
+    t1 <- getMonotonicTime
+    let issues = concatMap fst results
+        transactions = sum (map length (Map.elems byAsset))
+        bytes = sum (map snd results)
+    pure
+        ReplaySummary
+            { rsAssets = Map.size byAsset
+            , rsTransactions = transactions
+            , rsBytes = bytes
+            , rsIssues = issues
+            , rsComplete = null issues && transactions > 0
+            , rsSeconds = t1 - t0
+            }
+  where
+    replayAsset (asset, moves) = go asset (map snd moves) [] [] 0
+    go _ [] _ issues bytes = pure (reverse issues, bytes)
+    go asset (txId : rest) earlier issues bytes = do
+        fetched <- fetchTransaction reader node txId
+        case fetched of
+            Left refusal ->
+                go asset rest earlier (ReplayRefused txId refusal : issues) bytes
+            Right tx -> do
+                let fact = ftxFact tx
+                    carried =
+                        [ OutputRef (tfId f) ix
+                        | f <- earlier
+                        , (ix, o) <- zip [0 ..] (tfOutputs f)
+                        , asset `elem` ofAssets o
+                        ]
+                    linked = any (`elem` carried) (tfInputs fact)
+                    minted = asset `elem` tfMint fact
+                    problems =
+                        [ReplayInvalid asset txId | not (ftxValid tx)]
+                            <> [ReplayGap asset txId | not (null earlier), not linked, not minted]
+                go
+                    asset
+                    rest
+                    (fact : earlier)
+                    (reverse problems <> issues)
+                    (bytes + BS.length (ftxBytes tx))
+
+{- | Of two reasons a transaction was not given, the one that says more:
+a transaction the index does not hold may be any unrelated input, a block
+the node did not serve is the failure of a link.
+-}
+moreTelling :: FetchRefusal -> Maybe FetchRefusal -> FetchRefusal
+moreTelling new Nothing = new
+moreTelling new (Just old) = case (new, old) of
+    (UnknownTransaction _, _) -> old
+    _ -> new
