@@ -56,6 +56,7 @@ import Control.Exception
     , try
     )
 import Control.Monad (forM, forM_, unless, void, when)
+import Control.Monad.IO.Class (liftIO)
 import Control.Tracer (nullTracer)
 import Data.ByteString (ByteString)
 import Data.ByteString.Short qualified as SBS
@@ -243,7 +244,15 @@ displaced. Applied to the inverses of the blocks above a rollback
 point, newest first.
 -}
 undoInverse :: Inverse -> ArchiveTx cf op ()
-undoInverse _ = pure ()
+undoInverse inverse = do
+    -- a block may create an output and spend it: restore first, then delete
+    forM_ (invLiveSpent inverse) (uncurry (insert LiveCol))
+    forM_ (invLiveCreated inverse) (delete LiveCol)
+    forM_ (invFiltered inverse) (delete FilteredCol)
+    forM_ (invAssetTxs inverse) (delete AssetTxsCol)
+    forM_ (invSpentBy inverse) (delete SpentByCol)
+    forM_ (invTxIndex inverse) (delete TxIndexCol)
+    forM_ (invBlocks inverse) (delete BlocksCol)
 
 -- Phases of the engine ------------------------------------------------
 
@@ -307,7 +316,14 @@ rollbackEngine target engine =
     fst
         <$> Engine.rollbackEngineState
             RollbackCol
-            ( \_ _ inverses ->
+            ( \slot meta inverses -> do
+                unless (isJust meta) $
+                    liftIO . ioError . userError $
+                        "cannot roll back to slot "
+                            <> show target
+                            <> ": block at slot "
+                            <> show slot
+                            <> " was applied without rollback support"
                 mapM_ undoInverse (reverse inverses)
             )
             target
