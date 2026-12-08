@@ -24,11 +24,11 @@ Its first outcome is a measurement: how much time and space it takes to serve th
 
 7. **Application independence.** The provider knows ledger objects, not applications. No registry, checkpoint or other application meaning lives here.
 
-8. **Reuse before building, and keep proofs compatible.** Chain following and ledger rules reuse existing Rust crates, Amaru's first, rather than reimplementing them; what belongs to a reused crate is built in that crate's repository, not copied here. The commitment trees follow the design of [cardano-utxo-csmt](https://github.com/lambdasistemi/cardano-utxo-csmt), [cardano-stake-csmt](https://github.com/lambdasistemi/cardano-stake-csmt) and [haskell-mts](https://github.com/lambdasistemi/haskell-mts), and their proofs are exactly the format Lockness defines, so a terminal verifies them the same way whichever implementation produced them.
+8. **Reuse the generic engine.** Chain following, commitments and proofs reuse [cardano-utxo-csmt](https://github.com/lambdasistemi/cardano-utxo-csmt), [cardano-stake-csmt](https://github.com/lambdasistemi/cardano-stake-csmt) and [haskell-mts](https://github.com/lambdasistemi/haskell-mts); ledger state (protocol parameters, stake) comes from the node over node-to-client or from the reference ledger library. What belongs to the engine is built in the engine's repository, not copied here.
 
 ## Development
 
-- Rust with Nix flakes (crane); `just` recipes; rustfmt, clippy and cargo-deny enforced in CI.
+- Haskell with Nix flakes; GHC 9.12.3; `just` recipes; fourmolu and hlint enforced in CI; every package passes `cabal check`.
 - Every change lands through an issue-backed pull request. Merge with a merge commit; every commit is signed.
 - Every CI check is a required status check. `just ci` runs locally what hosted CI runs.
 - Design, measurements, tests, CI, deployment and release are reported separately.
