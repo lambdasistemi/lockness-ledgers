@@ -1,4 +1,182 @@
 #!/usr/bin/env bash
+# Regenerate the tables of the sizing report from the committed results.
+#
+# usage: report.sh [--results <dir>] [--page <file>]
+#
+# Each network has one region in the page, between the lines
+#   <!-- report:begin <network> -->   and   <!-- report:end <network> -->
+# Everything between them is replaced; everything else is left alone, so the
+# command is idempotent.
+#
+# Results: <results>/host.json, <results>/pending.json and
+# <results>/<network>/<part>-<kind>.json. Every result carries a chain point
+# (slot and block hash), a hardware reference that host.json defines, a status
+# (measured or in-progress) and the recipe that produced it. A result without
+# them, or a part without a result and without a pending reason, stops the
+# generation and names the file and the field.
 set -euo pipefail
-echo "report: not implemented" >&2
-exit 64
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+results=$here/docs/results
+page=$here/docs/sizing.md
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --results) results=$2; shift 2 ;;
+    --page) page=$2; shift 2 ;;
+    *) echo "report: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+
+networks=(preprod mainnet)
+
+for f in "$results/host.json" "$results/pending.json" "$page"; do
+  [[ -s $f ]] || { echo "report: missing or empty $f" >&2; exit 1; }
+done
+for net in "${networks[@]}"; do
+  for kind in begin end; do
+    grep -qxF "<!-- report:$kind $net -->" "$page" ||
+      { echo "report: $page lacks the line <!-- report:$kind $net -->" >&2; exit 1; }
+  done
+done
+
+files=()
+for net in "${networks[@]}"; do
+  [[ -d $results/$net ]] || continue
+  while IFS= read -r f; do files+=("$f"); done < <(find "$results/$net" -maxdepth 1 -name '*.json' | sort)
+done
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# shellcheck disable=SC2016  # the jq program is single-quoted on purpose
+program='
+def f1: (. * 10 | round) as $n | "\($n / 10 | floor).\($n % 10)";
+def bytes:
+  if . < 1024 then "\(.) B"
+  elif . < 1048576 then "\(. / 1024 | f1) KiB"
+  elif . < 1073741824 then "\(. / 1048576 | f1) MiB"
+  else "\(. / 1073741824 | f1) GiB" end;
+def duration: if . < 3600 then "\(. / 60 | f1) min" else "\(. / 3600 | f1) h" end;
+def num: type == "number";
+def has_hex64: type == "string" and test("^[0-9a-f]{64}$");
+
+def parts: [
+  {id: "address-tree", label: "Address tree"},
+  {id: "asset-tree", label: "Asset tree"},
+  {id: "retained-points", label: "Retained chain points"},
+  {id: "archive-index", label: "Archive index"},
+  {id: "archive-copy", label: "Archive filtered copy"},
+  {id: "lineage-indexes", label: "Lineage indexes"}];
+
+def columns: [
+  {id: "sync", label: "Initial sync", kind: "sync"},
+  {id: "disk", label: "Disk at tip", kind: "tip"},
+  {id: "memory", label: "Memory at tip", kind: "tip"},
+  {id: "rollback", label: "Rollback at maximum depth", kind: "rollback"},
+  {id: "answer", label: "Answer size", kind: "requests"},
+  {id: "proof", label: "Proof size", kind: "requests"},
+  {id: "latency", label: "Latency", kind: "requests"}];
+
+# the text of one cell, from a measured result; null when its field is absent
+def value($id):
+  if $id == "sync" then (if (.duration_s | num) then .duration_s | duration else null end)
+  elif $id == "disk" then (if (.db_bytes | num) then .db_bytes | bytes else null end)
+  elif $id == "memory" then (if (.rss_kb | num) then .rss_kb * 1024 | bytes else null end)
+  elif $id == "rollback" then (if (.rollback_s | num) then .rollback_s | duration else null end)
+  elif $id == "answer" then (if (.utxos_by_address.answer_bytes.p50 | num) then .utxos_by_address.answer_bytes.p50 | bytes else null end)
+  elif $id == "proof" then (if (.proof.bytes.p50 | num) then .proof.bytes.p50 | bytes else null end)
+  elif $id == "latency" then
+    (if (.proof.latency_ms.p50 | num) and (.proof.latency_ms.p99 | num)
+     then "p50 \(.proof.latency_ms.p50 | f1) ms, p99 \(.proof.latency_ms.p99 | f1) ms" else null end)
+  else error("no cell named \($id)") end;
+
+def kinds: [columns[].kind] | unique;
+def hardware_text($h):
+  [ ($h.cpu_model // empty),
+    (if ($h.logical_cpus | num) then "\($h.logical_cpus) logical CPUs" else empty end),
+    (if ($h.ram_bytes | num) then "\($h.ram_bytes | bytes) RAM" else empty end),
+    ([$h.data_volume.type, $h.data_volume.model] | map(select(. != null)) | join(" ") | select(. != "")) ]
+  | join(", ");
+def escape: gsub("\\|"; "\\|");
+
+$host[0].hardware as $hw
+| ($hw.id) as $hid
+| $pend[0] as $pend
+| (reduce inputs as $r ({}; .[input_filename | split("/") | .[-2:] | join("/")] = $r)) as $res
+| ([ $res | to_entries[] | .key as $f | .value as $r
+     | ($f | split("/")) as [$net, $file]
+     | (if ($r.recipe | type) != "string" then "\($f): missing recipe" else empty end),
+       (if (["measured", "in-progress"] | index($r.status)) == null then "\($f): status must be measured or in-progress" else empty end),
+       (if ($r.chain_point.slot | num | not) then "\($f): missing chain_point.slot" else empty end),
+       (if ($r.chain_point.block_hash | type) != "string" then "\($f): missing chain_point.block_hash"
+        elif ($r.chain_point.block_hash | has_hex64 | not) then "\($f): chain_point.block_hash is not 64 hexadecimal digits"
+        else empty end),
+       (if ($r.hardware | type) != "string" then "\($f): missing hardware"
+        elif $r.hardware != $hid then "\($f): unknown hardware \($r.hardware)"
+        else empty end),
+       (if ([parts[].id as $p | kinds[] as $k | "\($p)-\($k).json"] | index($file)) == null
+        then "\($f): not the result of a part and a column kind" else empty end)
+   ]) as $invalid
+| [ $net_list[] as $net
+    | parts[] as $p
+    | columns[] as $c
+    | "\($net)/\($p.id)/\($c.id)" as $ck
+    | ($pend[$ck] // $pend["\($net)/\($p.id)"]) as $reason
+    | $res["\($net)/\($p.id)-\($c.kind).json"] as $r
+    | {net: $net, part: $p.id, col: $c.id,
+       fn: "\($net)-\($p.id)-\($c.kind)",
+       cell:
+         (if $r == null then
+            (if $reason != null then {text: "pending (\($reason | escape))"}
+             else {err: "no result and no pending reason for \($ck)"} end)
+          elif $r.status == "in-progress" then
+            {text: "pending (sync in progress at slot \($r.processed_slot // $r.chain_point.slot))"}
+          else
+            ($r | value($c.id)) as $v
+            | if $v != null then {text: "\($v) [^\($net)-\($p.id)-\($c.kind)]", footnote: "\($net)-\($p.id)-\($c.kind)", point: $r.chain_point}
+              elif $reason != null then {text: "pending (\($reason | escape))"}
+              else {err: "field absent and no pending reason for \($ck)"} end
+          end)} ] as $cells
+| ($invalid + [$cells[] | .cell.err | select(. != null)]) as $errors
+| if ($errors | length) > 0 then {errors: $errors}
+  else
+    {errors: [],
+     regions: ([ $net_list[] as $net
+       | ([ "| Part | " + ([columns[].label] | join(" | ")) + " |",
+            "|" + ([range(0; 8)] | map("---") | join("|")) + "|" ]
+          + [ parts[] as $p
+              | "| \($p.label) | " + ([ $cells[] | select(.net == $net and .part == $p.id) | .cell.text ] | join(" | ")) + " |" ]) as $table
+       | ([ $cells[] | select(.net == $net and .cell.footnote != null) | {fn: .cell.footnote, point: .cell.point} ]
+          | unique_by(.fn)
+          | map("[^\(.fn)]: slot \(.point.slot), block \(.point.block_hash), hardware \($hid) (\(hardware_text($hw)))")) as $notes
+       | {key: $net, value: ($table + (if ($notes | length) > 0 then ([""] + ($notes | map(., ""))[:-1]) else [] end) | join("\n"))} ] | from_entries)}
+  end
+'
+
+out=$tmp/out.json
+jq -n --argjson net_list '["preprod","mainnet"]' \
+  --slurpfile host "$results/host.json" --slurpfile pend "$results/pending.json" \
+  "$program" "${files[@]}" /dev/null >"$out" ||
+  { echo "report: could not read the results under $results" >&2; exit 1; }
+
+if [[ $(jq '.errors | length' "$out") -gt 0 ]]; then
+  jq -r '.errors[] | "report: " + .' "$out" >&2
+  exit 1
+fi
+
+for net in "${networks[@]}"; do
+  jq -r --arg n "$net" '.regions[$n]' "$out" >"$tmp/$net.region"
+done
+
+awk -v dir="$tmp" '
+  /^<!-- report:begin (preprod|mainnet) -->$/ {
+    print
+    while ((getline line < (dir "/" $3 ".region")) > 0) print line
+    skipping = 1
+    next
+  }
+  /^<!-- report:end (preprod|mainnet) -->$/ { skipping = 0 }
+  skipping { next }
+  { print }
+' "$page" >"$tmp/page.new"
+cat "$tmp/page.new" >"$page"
