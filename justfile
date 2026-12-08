@@ -30,7 +30,13 @@ ci:
     #!/usr/bin/env bash
     set -euo pipefail
     nix flake check --no-build
-    for check in $(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]'); do
+    names=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]')
+    if [[ -z $names ]]; then
+        echo "ci: the flake lists no checks; refusing to report success" >&2
+        exit 1
+    fi
+    mapfile -t checks <<<"$names"
+    for check in "${checks[@]}"; do
         nix build -L ".#checks.x86_64-linux.$check"
     done
     nix develop -c just report
