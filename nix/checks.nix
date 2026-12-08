@@ -959,6 +959,9 @@ let
         work=$(mktemp -d)
         trap 'rm -rf "$work"' EXIT
         mkdir "$work/bin"
+        # the sandbox has no /usr/bin/env: the recipe body runs unchanged under an explicit interpreter
+        sed 's|^    #!/usr/bin/env bash$|    #!${pkgs.bash}/bin/bash|' justfile >"$work/justfile"
+        grep -qF "#!${pkgs.bash}/bin/bash" "$work/justfile"
         TMPDIR=$work
         export TMPDIR
 
@@ -993,7 +996,7 @@ let
           export LOG FAKE_LIST FAKE_BROKEN_CHECK FAKE_PAGE
           : >"$LOG"
           status=0
-          PATH=$work/bin:$PATH just --justfile justfile ci >"$work/out" 2>&1 || status=$?
+          PATH=$work/bin:$PATH just --justfile "$work/justfile" --working-directory . ci >"$work/out" 2>&1 || status=$?
         }
         ran() { grep -qF -- "$1" "$work/log"; }
 
