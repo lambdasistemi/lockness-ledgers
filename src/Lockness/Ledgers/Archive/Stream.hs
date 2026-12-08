@@ -31,6 +31,7 @@ module Lockness.Ledgers.Archive.Stream
     , closeStreams
     , appendBlock
     , cutAfter
+    , cutStreams
     , liveOutputList
     , changeStreamPath
     , statsPath
@@ -45,6 +46,7 @@ import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Lazy.Char8 qualified as BLC
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
 import Lockness.Ledgers.Archive.Types
@@ -75,9 +77,10 @@ import System.IO qualified as IO
 
 -- | The two files of a scan, open for appending.
 data Streams = Streams
-    { stChange :: Handle
-    , stStats :: Handle
+    { stDirectory :: FilePath
     , stWindowStart :: Word64
+    , stHandles :: IORef (Handle, Handle)
+    -- ^ The change stream and the statistics file.
     }
 
 -- | The change stream of a directory.
@@ -93,9 +96,14 @@ statsPath dir = dir </> "block-stats.tsv"
 -}
 openStreams :: FilePath -> Word64 -> IO Streams
 openStreams dir windowStart = do
-    change <- openAppend (changeStreamPath dir)
-    stats <- openAppend (statsPath dir)
-    pure (Streams change stats windowStart)
+    handles <- openBoth dir >>= newIORef
+    pure (Streams dir windowStart handles)
+
+openBoth :: FilePath -> IO (Handle, Handle)
+openBoth dir =
+    (,)
+        <$> openAppend (changeStreamPath dir)
+        <*> openAppend (statsPath dir)
   where
     openAppend path = do
         h <- openBinaryFile path AppendMode
@@ -105,17 +113,19 @@ openStreams dir windowStart = do
 -- | Close both files.
 closeStreams :: Streams -> IO ()
 closeStreams streams = do
-    hClose (stChange streams)
-    hClose (stStats streams)
+    (change, stats) <- readIORef (stHandles streams)
+    hClose change
+    hClose stats
 
 -- | Append what one block says to both files.
 appendBlock :: Streams -> BlockFacts -> IO ()
 appendBlock streams facts = do
-    BL.hPut (stStats streams) (Builder.toLazyByteString statsLine)
-    hFlush (stStats streams)
+    (change, stats) <- readIORef (stHandles streams)
+    BL.hPut stats (Builder.toLazyByteString statsLine)
+    hFlush stats
     when (slot >= stWindowStart streams) $ do
-        BL.hPut (stChange streams) (Builder.toLazyByteString changeLines)
-        hFlush (stChange streams)
+        BL.hPut change (Builder.toLazyByteString changeLines)
+        hFlush change
   where
     BlockPoint slot hash = bfPoint facts
     txs = bfTxs facts
@@ -165,6 +175,16 @@ hex = Builder.byteString . Base16.encode
 tab, newline :: Builder
 tab = Builder.char7 '\t'
 newline = Builder.char7 '\n'
+
+{- | Cut the open files of a scan back to a slot. The files are closed
+for the cut and opened again for appending, because a file open for
+writing cannot also be opened for the cut.
+-}
+cutStreams :: Streams -> Word64 -> IO ()
+cutStreams streams slot = do
+    closeStreams streams
+    cutAfter (stDirectory streams) slot
+    openBoth (stDirectory streams) >>= writeIORef (stHandles streams)
 
 {- | Remove the records of every block after a slot, from both files
 of a directory. Files that do not exist are left alone.

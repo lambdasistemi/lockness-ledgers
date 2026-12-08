@@ -95,6 +95,7 @@ import Lockness.Ledgers.Archive.Stream
     , appendBlock
     , closeStreams
     , cutAfter
+    , cutStreams
     , openStreams
     )
 import Lockness.Ledgers.Archive.Types
@@ -523,7 +524,7 @@ intersector session populated =
 rewind :: Session -> Word64 -> IO ()
 rewind session target = do
     ahRollback (seHandle session) target
-    cutAfter (scOutputDir (seConfig session)) target
+    cutStreams (seStreams session) target
 
 follower :: Session -> Follower HeaderPoint Network.SlotNo Fetched
 follower session = self

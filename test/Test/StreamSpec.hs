@@ -145,6 +145,20 @@ spec = describe "the change stream and the statistics" $ do
                         concatMap (uncurry statsBlock) [blocks !! 0, blocks !! 3]
                     )
 
+    it "cuts the files while they are open and goes on appending" $
+        withTempDirectory $ \dir -> do
+            streams <- openStreams dir 0
+            forM_ (take 3 fixtures) (appendBlock streams . factsOf)
+            cutStreams streams (bpSlot (rcPoint (fst (blocks !! 0))))
+            appendBlock streams (factsOf (fixtures !! 3))
+            closeStreams streams
+            readFile (statsPath dir)
+                >>= ( `sameLines` concatMap (uncurry statsBlock) [blocks !! 0, blocks !! 3]
+                    )
+            readFile (changeStreamPath dir)
+                >>= ( `sameLines` concatMap (uncurry changeBlock) [blocks !! 0, blocks !! 3]
+                    )
+
     it
         "lists the outputs created in the window and still unspent at its end"
         $ withTempDirectory
