@@ -1,4 +1,4 @@
-{ pkgs, docsPython, src }:
+{ pkgs, site, src }:
 let
   # A static HTTP server standing in for the sync service of the fixtures; in
   # "moving" mode every /metrics answer reports a later block.
@@ -63,12 +63,11 @@ let
       '';
     };
 
+    # The strict build is the `site` package this check depends on.
     docs = {
-      runtimeInputs = [ docsPython pkgs.coreutils pkgs.gnugrep ];
+      runtimeInputs = [ pkgs.coreutils pkgs.gnugrep ];
       text = ''
-        site=$(mktemp -d)
-        trap 'rm -rf "$site"' EXIT
-        mkdocs build --strict --site-dir "$site"
+        site=${site}
         test -s "$site/sizing/index.html"
         if ! grep -q 'sizing/' "$site/index.html"; then
           echo "docs: the sizing page is not reachable from the front page navigation" >&2
@@ -484,7 +483,7 @@ let
         pkgs.gnugrep
         pkgs.findutils
         pkgs.diffutils
-        docsPython
+        pkgs.python3
       ];
       text = ''
         work=$(mktemp -d)

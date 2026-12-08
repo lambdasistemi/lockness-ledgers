@@ -31,13 +31,20 @@
         mkdocs-terminal
       ]);
 
+      site = pkgs.runCommand "lockness-ledgers-site" { nativeBuildInputs = [ docsPython ]; } ''
+        cd ${self}
+        mkdocs build --strict --site-dir $out
+      '';
+
       checks = import ./nix/checks.nix {
-        inherit pkgs docsPython;
+        inherit pkgs site;
         src = self;
       };
     in
     {
       checks.${system} = builtins.removeAttrs checks [ "apps" ];
+
+      packages.${system}.site = site;
 
       apps.${system} = builtins.mapAttrs
         (_: app: {
