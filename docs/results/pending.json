@@ -1,0 +1,20 @@
+{
+  "mainnet/address-tree/answer": "no list of live outputs exists yet; the list is produced by the archive scanner",
+  "mainnet/address-tree/latency": "no list of live outputs exists yet; the list is produced by the archive scanner",
+  "mainnet/address-tree/proof": "no list of live outputs exists yet; the list is produced by the archive scanner",
+  "mainnet/address-tree/rollback": "rollback at maximum depth is measured together with the retained chain points, in a later change",
+  "mainnet/archive-copy": "the archive and lineage scanner is not built yet",
+  "mainnet/archive-index": "the archive and lineage scanner is not built yet",
+  "mainnet/asset-tree": "the asset tree needs the cardano-utxo-csmt revision of lambdasistemi/cardano-utxo-csmt#242, not yet measured",
+  "mainnet/lineage-indexes": "the archive and lineage scanner is not built yet",
+  "mainnet/retained-points": "storage and read latency against the sampling interval are measured in a later change, from the per-block change stream",
+  "preprod/address-tree/answer": "no list of live outputs exists yet; the list is produced by the archive scanner",
+  "preprod/address-tree/latency": "no list of live outputs exists yet; the list is produced by the archive scanner",
+  "preprod/address-tree/proof": "no list of live outputs exists yet; the list is produced by the archive scanner",
+  "preprod/address-tree/rollback": "rollback at maximum depth is measured together with the retained chain points, in a later change",
+  "preprod/archive-copy": "the archive and lineage scanner is not built yet",
+  "preprod/archive-index": "the archive and lineage scanner is not built yet",
+  "preprod/asset-tree": "the asset tree needs the cardano-utxo-csmt revision of lambdasistemi/cardano-utxo-csmt#242, not yet measured",
+  "preprod/lineage-indexes": "the archive and lineage scanner is not built yet",
+  "preprod/retained-points": "storage and read latency against the sampling interval are measured in a later change, from the per-block change stream"
+}

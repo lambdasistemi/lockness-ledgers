@@ -4,3 +4,4 @@ result-*
 .direnv/
 # LLM investigation notes (local only)
 .llm/
+site/

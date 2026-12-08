@@ -98,6 +98,7 @@ let
 
         # report-matches-results: the page equals what the recipe generates.
         cp docs/sizing.md "$work/page.md"
+        chmod u+w "$work/page.md"
         bash scripts/report.sh --results docs/results --page "$work/page.md"
         diff -u docs/sizing.md "$work/page.md"
 
