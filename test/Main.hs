@@ -1,6 +1,12 @@
 module Main (main) where
 
-import Test.Hspec (hspec, it, shouldBe)
+import Test.ExtractSpec qualified as Extract
+import Test.Hspec (hspec)
+import Test.ScanSpec qualified as Scan
+import Test.StreamSpec qualified as Stream
 
 main :: IO ()
-main = hspec $ it "starts" $ (1 :: Int) `shouldBe` 1
+main = hspec $ do
+    Extract.spec
+    Scan.spec
+    Stream.spec

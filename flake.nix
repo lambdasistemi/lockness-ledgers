@@ -124,7 +124,13 @@
             docsPython
           ];
         };
-        modules = [ nativeLibraries ];
+        modules = [
+          nativeLibraries
+          {
+            packages.lockness-ledgers.components.tests.archive-tests.preCheck =
+              "export ARCHIVE_FIXTURES=${./test/fixtures}";
+          }
+        ];
         inputMap = {
           "https://chap.intersectmbo.org/" = CHaP;
         };

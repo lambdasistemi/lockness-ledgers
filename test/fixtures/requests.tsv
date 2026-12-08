@@ -14,3 +14,6 @@ babbage-run-1	preprod	12918089	0366ebd2de23df7a5acb0cd6b1e1005faa7c2d164a37d6715
 babbage-run-2	preprod	12918102	af5600c58e0d343287f4392e84b8844866c0154442469d7332b72dbb3b961eed	second of four consecutive blocks
 babbage-run-3	preprod	12918106	7275aac021b5c08edea38c7624fad9662a2d53f058d1077d52664b645f0d18c1	third of four consecutive blocks
 babbage-run-4	preprod	12918109	9c71338b8766daf6c85babf9b219235b6f3cec1571ba040c9e20686713ae6533	fourth of four consecutive blocks
+babbage-burn	preprod	12006405	7da2c28457d5b280853977cb0eb5fc8411cee089470c346d3afd7bd222f8b1a4	ten transactions, one of them burns tokens
+conway-reference-inputs	preprod	70191855	5269f78b2e8a3e1ad5b2f302576c33d84130b9da1058fca4fcdda57b7bb312e1	Conway block: thirteen transactions, eleven with reference inputs, mint and burn fields
+conway-invalid	preprod	73260920	1e14fdaa5daa910f9afd0bf9e3c018716dbfc252b4d074f943d77382c02f8eeb	Conway block with a transaction whose scripts failed validation

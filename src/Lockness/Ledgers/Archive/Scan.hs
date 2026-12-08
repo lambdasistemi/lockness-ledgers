@@ -1,0 +1,566 @@
+{-# LANGUAGE RankNTypes #-}
+
+{- |
+Module      : Lockness.Ledgers.Archive.Scan
+Description : Follow a network and keep the archive database
+License     : Apache-2.0
+
+Follows the chain over node-to-client chain sync and applies each
+block to the archive database inside one transaction, together with
+the engine's rollback log. Rollbacks go through the log; the change
+stream and statistics files are cut back with them.
+-}
+module Lockness.Ledgers.Archive.Scan
+    ( -- * Running a scan
+      ScanConfig (..)
+    , StartPoint (..)
+    , ScanSummary (..)
+    , runScan
+
+      -- * The archive as a handle
+    , ArchiveHandle (..)
+    , withArchiveHandle
+    , resumePoints
+
+      -- * Applying blocks
+    , applyBlockFacts
+    , followBlockFacts
+    , undoInverse
+    ) where
+
+import Cardano.Chain.Slotting (EpochSlots (..))
+import Cardano.Node.Client.BlockIndexer.Engine qualified as Engine
+import Cardano.Node.Client.N2C.ChainSync
+    ( Fetched (..)
+    , HeaderPoint
+    , mkChainSyncN2C
+    , runChainSyncN2C
+    )
+import Cardano.Node.Client.Types (Block)
+import ChainFollower
+    ( Follower (..)
+    , Intersector (..)
+    , ProgressOrRewind (..)
+    )
+import ChainFollower.Backend (Following (..), Restoring (..))
+import ChainFollower.Rollbacks.Store qualified as Rollbacks
+import ChainFollower.Rollbacks.Types (RollbackPoint (..))
+import ChainFollower.Runner qualified as Runner
+import Control.Applicative ((<|>))
+import Control.Concurrent.STM (newTVarIO)
+import Control.Exception
+    ( Exception
+    , SomeException
+    , fromException
+    , throwIO
+    , try
+    )
+import Control.Monad (forM_, unless, void, when)
+import Control.Tracer (nullTracer)
+import Data.ByteString (ByteString)
+import Data.ByteString.Short qualified as SBS
+import Data.IORef
+    ( IORef
+    , modifyIORef'
+    , newIORef
+    , readIORef
+    , writeIORef
+    )
+import Data.Maybe (isJust)
+import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
+import Data.Word (Word32, Word64)
+import Database.KV.Cursor (Entry (..), lastEntry, prevEntry)
+import Database.KV.Transaction
+    ( RunTransaction (..)
+    , iterating
+    )
+import Lockness.Ledgers.Archive.Columns
+    ( ArchiveTx
+    , BlockRow (..)
+    , Cols (..)
+    , Inverse (..)
+    , withArchive
+    )
+import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
+import Lockness.Ledgers.Archive.Stream
+    ( Streams
+    , appendBlock
+    , closeStreams
+    , cutAfter
+    , openStreams
+    )
+import Lockness.Ledgers.Archive.Types
+import Ouroboros.Consensus.HardFork.Combinator.AcrossEras
+    ( OneEraHash (..)
+    )
+import Ouroboros.Network.Block qualified as Network
+import Ouroboros.Network.Magic (NetworkMagic (..))
+import Ouroboros.Network.Point qualified as Network.Point
+import System.Process (readProcess)
+
+-- | Where a scan of an empty database begins.
+data StartPoint
+    = FromOrigin
+    | FromPoint BlockPoint
+    deriving stock (Eq, Show)
+
+-- | What a scan needs to know.
+data ScanConfig = ScanConfig
+    { scNetworkMagic :: Word32
+    , scSocket :: FilePath
+    -- ^ The node-to-client socket.
+    , scDatabase :: FilePath
+    , scOutputDir :: FilePath
+    -- ^ Where the change stream and statistics files go.
+    , scStart :: StartPoint
+    , scFilters :: ArchiveFilters
+    , scWindowStart :: Word64
+    -- ^ Blocks from this slot on enter the change stream.
+    , scByronEpochSlots :: Word64
+    , scSecurityParam :: Int
+    -- ^ Rollback points kept.
+    , scStabilityWindow :: Word64
+    -- ^ Blocks this many slots from the tip are followed with
+    -- rollback support; earlier ones are restored without it.
+    , scStopAtTip :: Bool
+    , scDiskFloorBytes :: Integer
+    -- ^ The scan stops when the free space of the database's volume falls below this.
+    , scLog :: String -> IO ()
+    }
+
+-- | What a scan did.
+data ScanSummary = ScanSummary
+    { ssBlocks :: Word64
+    , ssTransactions :: Word64
+    , ssOutputsCreated :: Word64
+    , ssFirst :: Maybe BlockPoint
+    , ssLast :: Maybe BlockPoint
+    , ssStarted :: UTCTime
+    , ssFinished :: UTCTime
+    , ssSeconds :: Double
+    , ssReachedTip :: Bool
+    }
+    deriving stock (Show)
+
+-- | A block with the block before it on the chain.
+data Applied = Applied BlockFacts Predecessor
+
+-- | Raised to leave the chain-sync session when the tip is reached.
+data ReachedTip = ReachedTip
+    deriving stock (Show)
+
+instance Exception ReachedTip
+
+-- Applying a block -------------------------------------------------
+
+{- | Apply a block to the columns and return what undoes it. Every
+transaction is applied in order, so a transaction sees the outputs of
+the ones before it in the same block.
+-}
+followBlockFacts
+    :: ArchiveFilters
+    -> BlockFacts
+    -> Predecessor
+    -> ArchiveTx cf op Inverse
+followBlockFacts _ _ _ = pure mempty
+
+-- | 'followBlockFacts' without the inverse, for blocks restored far from the tip.
+applyBlockFacts
+    :: ArchiveFilters
+    -> BlockFacts
+    -> Predecessor
+    -> ArchiveTx cf op ()
+applyBlockFacts filters facts = void . followBlockFacts filters facts
+
+{- | Undo one block: remove what it added and restore what it
+displaced. Applied to the inverses of the blocks above a rollback
+point, newest first.
+-}
+undoInverse :: Inverse -> ArchiveTx cf op ()
+undoInverse _ = pure ()
+
+-- Phases of the engine ------------------------------------------------
+
+restoring
+    :: ArchiveFilters
+    -> Restoring IO (ArchiveTx cf op) Applied Inverse ByteString
+restoring filters = phase
+  where
+    phase =
+        Restoring
+            { restore = \(Applied facts predecessor) -> do
+                applyBlockFacts filters facts predecessor
+                pure phase
+            , toFollowing = pure (following filters)
+            }
+
+following
+    :: ArchiveFilters
+    -> Following IO (ArchiveTx cf op) Applied Inverse ByteString
+following filters = phase
+  where
+    phase =
+        Following
+            { follow = \(Applied facts predecessor) -> do
+                inverse <- followBlockFacts filters facts predecessor
+                pure (inverse, Just (bpHash (bfPoint facts)), phase)
+            , toRestoring = pure (restoring filters)
+            , applyInverse = undoInverse
+            }
+
+type ArchiveEngine cf op =
+    Engine.EngineState cf Cols op Applied Inverse ByteString
+
+newEngine
+    :: forall cf op
+     . (forall a. ArchiveTx cf op a -> IO a)
+    -> ArchiveFilters
+    -> IO (ArchiveEngine cf op)
+newEngine runTx filters = do
+    newest <- runTx (iterating RollbackCol lastEntry)
+    let followed = maybe False (isJust . rpMeta . entryValue) newest
+    count <-
+        if followed then runTx (Rollbacks.countPoints RollbackCol) else pure 0
+    countVar <- newTVarIO count
+    pure
+        Engine.EngineState
+            { Engine.engineRunTransaction = runTx
+            , Engine.engineCount = countVar
+            , Engine.enginePhase =
+                if followed
+                    then Runner.InFollowing count (following filters)
+                    else Runner.InRestoration (restoring filters)
+            }
+
+-- | Undo the blocks above a slot. Blocks restored without inverses cannot be undone.
+rollbackEngine
+    :: Word64
+    -> ArchiveEngine cf op
+    -> IO (ArchiveEngine cf op)
+rollbackEngine target engine =
+    fst
+        <$> Engine.rollbackEngineState
+            RollbackCol
+            ( \_ _ inverses ->
+                mapM_ undoInverse (reverse inverses)
+            )
+            target
+            engine
+
+-- Resume points ---------------------------------------------------------
+
+{- | The newest applied blocks, then older ones at intervals, newest
+first, as points to offer the node.
+-}
+resumePoints :: ArchiveTx cf op [BlockPoint]
+resumePoints = iterating BlocksCol (lastEntry >>= go (0 :: Int) [])
+  where
+    limit = 4000
+    go _ acc Nothing = pure (reverse acc)
+    go n acc (Just Entry{entryKey = slot, entryValue = row})
+        | n >= limit = pure (reverse acc)
+        | otherwise = do
+            let acc'
+                    | n < 8 || n `mod` 250 == 0 =
+                        BlockPoint slot (brHash row) : acc
+                    | otherwise = acc
+            prevEntry >>= go (n + 1) acc'
+
+-- The archive as one handle -------------------------------------------------
+
+{- | The archive database with the engine over it: blocks go in, a
+rollback takes them out, and the columns can be read.
+-}
+data ArchiveHandle = ArchiveHandle
+    { ahApply :: Bool -> BlockFacts -> Predecessor -> IO ()
+    -- ^ Apply a block; the flag says it lies within the stability
+    -- window of the tip, so it is applied with rollback support.
+    , ahRollback :: Word64 -> IO ()
+    -- ^ Undo every block above a slot.
+    , ahRead :: forall a. (forall cf op. ArchiveTx cf op a) -> IO a
+    -- ^ Read the columns in a transaction.
+    }
+
+{- | Open the database at a path and run an action with its handle.
+@k@ is the number of rollback points kept.
+-}
+withArchiveHandle
+    :: FilePath
+    -> ArchiveFilters
+    -> Int
+    -> (ArchiveHandle -> IO a)
+    -> IO a
+withArchiveHandle path filters k action =
+    withArchive path $ \runner -> do
+        let runTx = runTransaction runner
+        engine <- newEngine runTx filters
+        ref <- newIORef engine
+        action
+            ArchiveHandle
+                { ahApply = \within facts predecessor -> do
+                    current <- readIORef ref
+                    next <-
+                        Engine.processEngineBlock
+                            RollbackCol
+                            k
+                            within
+                            (bpSlot (bfPoint facts))
+                            (Applied facts predecessor)
+                            current
+                    writeIORef ref next
+                , ahRollback = \target -> do
+                    current <- readIORef ref
+                    rollbackEngine target current >>= writeIORef ref
+                , ahRead = \q -> runTx q
+                }
+
+-- Running -------------------------------------------------------------------
+
+-- | The counters of a running scan.
+data Counters = Counters
+    { cBlocks :: !Word64
+    , cTransactions :: !Word64
+    , cOutputs :: !Word64
+    , cFirst :: !(Maybe BlockPoint)
+    , cLast :: !(Maybe BlockPoint)
+    }
+
+{- | Follow the network from the database's newest block, or from the
+configured start point when the database is empty, and apply every
+block. Returns when the tip is reached if the configuration says so,
+and otherwise only when the connection ends.
+-}
+runScan :: ScanConfig -> IO ScanSummary
+runScan cfg = do
+    started <- getCurrentTime
+    counters <- newIORef (Counters 0 0 0 Nothing Nothing)
+    reached <- newIORef False
+    withArchiveHandle
+        (scDatabase cfg)
+        (scFilters cfg)
+        (scSecurityParam cfg)
+        (\handle -> scanWith cfg handle counters reached)
+    finished <- getCurrentTime
+    Counters blocks txs outs first final <- readIORef counters
+    reachedTip <- readIORef reached
+    pure
+        ScanSummary
+            { ssBlocks = blocks
+            , ssTransactions = txs
+            , ssOutputsCreated = outs
+            , ssFirst = first
+            , ssLast = final
+            , ssStarted = started
+            , ssFinished = finished
+            , ssSeconds = realToFrac (diffUTCTime finished started)
+            , ssReachedTip = reachedTip
+            }
+
+-- | What the callbacks of one chain-sync session share.
+data Session = Session
+    { seConfig :: ScanConfig
+    , seHandle :: ArchiveHandle
+    , seLast :: IORef Predecessor
+    , seStreams :: Streams
+    , seCounters :: IORef Counters
+    , seProgress :: IORef (UTCTime, Word64)
+    }
+
+scanWith
+    :: ScanConfig
+    -> ArchiveHandle
+    -> IORef Counters
+    -> IORef Bool
+    -> IO ()
+scanWith cfg handle counters reached = do
+    points <- ahRead handle resumePoints
+    let populated = not (null points)
+        offered
+            | populated = headerPointOf <$> points
+            | otherwise = [startHeaderPoint (scStart cfg)]
+    forM_ (take 1 points) (cutAfter (scOutputDir cfg) . bpSlot)
+    lastRef <- newIORef AtOrigin
+    now <- getCurrentTime
+    progress <- newIORef (now, 0)
+    streams <- openStreams (scOutputDir cfg) (scWindowStart cfg)
+    let session =
+            Session
+                { seConfig = cfg
+                , seHandle = handle
+                , seLast = lastRef
+                , seStreams = streams
+                , seCounters = counters
+                , seProgress = progress
+                }
+    result <-
+        joinAttempt
+            <$> try
+                ( runChainSyncN2C
+                    (EpochSlots (scByronEpochSlots cfg))
+                    (NetworkMagic (scNetworkMagic cfg))
+                    (scSocket cfg)
+                    ( mkChainSyncN2C
+                        nullTracer
+                        nullTracer
+                        (intersector session populated)
+                        offered
+                    )
+                )
+    closeStreams streams
+    case result of
+        Right () -> pure ()
+        Left e -> case fromException e of
+            Just ReachedTip -> writeIORef reached True
+            Nothing -> throwIO e
+
+intersector
+    :: Session
+    -> Bool
+    -> Intersector HeaderPoint Network.SlotNo Fetched
+intersector session populated =
+    Intersector
+        { intersectFound = \point -> do
+            case point of
+                Network.Point Network.Point.Origin
+                    | populated ->
+                        ioError . userError $
+                            "chain-sync intersected at the origin over a \
+                            \database that holds blocks"
+                    | otherwise -> pure ()
+                Network.Point (Network.Point.At p) ->
+                    rewind session (Network.unSlotNo (Network.Point.blockPointSlot p))
+            writeIORef (seLast session) (predecessorOf point)
+            pure (follower session)
+        , intersectNotFound =
+            ioError . userError $
+                "chain-sync found no intersection with the points \
+                \offered; the database holds a chain the node does not"
+        }
+
+-- | Undo what the database holds above a slot and cut the files back to it.
+rewind :: Session -> Word64 -> IO ()
+rewind session target = do
+    ahRollback (seHandle session) target
+    cutAfter (scOutputDir (seConfig session)) target
+
+follower :: Session -> Follower HeaderPoint Network.SlotNo Fetched
+follower session = self
+  where
+    cfg = seConfig session
+    self =
+        Follower
+            { rollForward = \fetched tip -> do
+                rollForwardBlock session (fetchedBlock fetched) tip
+                pure self
+            , rollBackward = \point -> do
+                here <- readIORef (seLast session)
+                case point of
+                    Network.Point Network.Point.Origin
+                        | here == AtOrigin -> pure ()
+                        | otherwise -> ioError (userError "rollback to the origin")
+                    Network.Point (Network.Point.At p) ->
+                        rewind session (Network.unSlotNo (Network.Point.blockPointSlot p))
+                writeIORef (seLast session) (predecessorOf point)
+                scLog cfg ("rolled back to " <> show point)
+                pure (Progress self)
+            }
+
+rollForwardBlock :: Session -> Block -> Network.SlotNo -> IO ()
+rollForwardBlock session block tip = do
+    let cfg = seConfig session
+        facts = extractBlockFacts block
+        point = bfPoint facts
+        slot = bpSlot point
+    predecessor <- readIORef (seLast session)
+    writeIORef (seLast session) (After point)
+    unless (bfIsBoundary facts) $ do
+        appendBlock (seStreams session) facts
+        ahApply
+            (seHandle session)
+            (withinWindow (scStabilityWindow cfg) slot (Network.unSlotNo tip))
+            facts
+            predecessor
+        let created = length (concatMap createdOutputs (bfTxs facts))
+        modifyIORef' (seCounters session) $ \c ->
+            c
+                { cBlocks = cBlocks c + 1
+                , cTransactions = cTransactions c + fromIntegral (length (bfTxs facts))
+                , cOutputs = cOutputs c + fromIntegral created
+                , cFirst = cFirst c <|> Just point
+                , cLast = Just point
+                }
+        reportProgress session point (Network.unSlotNo tip)
+        when (scStopAtTip cfg && slot >= Network.unSlotNo tip) $
+            throwIO ReachedTip
+
+withinWindow :: Word64 -> Word64 -> Word64 -> Bool
+withinWindow window slot tip = tip >= slot && tip - slot <= window
+
+reportProgress :: Session -> BlockPoint -> Word64 -> IO ()
+reportProgress session point tip = do
+    c <- readIORef (seCounters session)
+    (lastTime, lastBlocks) <- readIORef (seProgress session)
+    when (cBlocks c - lastBlocks >= 20000) $ do
+        now <- getCurrentTime
+        let seconds = realToFrac (diffUTCTime now lastTime) :: Double
+            rate = fromIntegral (cBlocks c - lastBlocks) / max 0.001 seconds
+        writeIORef (seProgress session) (now, cBlocks c)
+        free <- freeBytes (scDatabase (seConfig session))
+        when (free < scDiskFloorBytes (seConfig session)) $
+            ioError . userError $
+                "the free space of the database volume is "
+                    <> show free
+                    <> " bytes, below the floor of "
+                    <> show (scDiskFloorBytes (seConfig session))
+        scLog
+            (seConfig session)
+            ( "slot "
+                <> show (bpSlot point)
+                <> " of "
+                <> show tip
+                <> ", "
+                <> show (cBlocks c)
+                <> " blocks, "
+                <> show (cTransactions c)
+                <> " transactions, "
+                <> show (round rate :: Int)
+                <> " blocks/s"
+            )
+
+startHeaderPoint :: StartPoint -> HeaderPoint
+startHeaderPoint FromOrigin = Network.Point Network.Point.Origin
+startHeaderPoint (FromPoint p) = headerPointOf p
+
+headerPointOf :: BlockPoint -> HeaderPoint
+headerPointOf (BlockPoint slot hash) =
+    Network.Point
+        ( Network.Point.At
+            ( Network.Point.Block
+                (Network.SlotNo slot)
+                (OneEraHash (SBS.toShort hash))
+            )
+        )
+
+predecessorOf :: HeaderPoint -> Predecessor
+predecessorOf (Network.Point Network.Point.Origin) = AtOrigin
+predecessorOf
+    (Network.Point (Network.Point.At (Network.Point.Block slot hash))) =
+        After
+            ( BlockPoint
+                (Network.unSlotNo slot)
+                (SBS.fromShort (getOneEraHash hash))
+            )
+
+-- | Free bytes of the volume holding a path.
+freeBytes :: FilePath -> IO Integer
+freeBytes path = do
+    out <- readProcess "df" ["--output=avail", "-B1", path] ""
+    case lines out of
+        [_, value] | [(n, "")] <- reads value -> pure n
+        _ -> ioError (userError ("cannot read the free space of " <> path))
+
+-- | A session ends by returning or by raising; both are an outcome.
+joinAttempt
+    :: Either SomeException (Either SomeException ())
+    -> Either SomeException ()
+joinAttempt = either Left id

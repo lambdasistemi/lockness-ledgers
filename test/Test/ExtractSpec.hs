@@ -1,0 +1,74 @@
+{- |
+Module      : Test.ExtractSpec
+Description : Extraction against what the blocks say, Byron to Conway
+License     : Apache-2.0
+-}
+module Test.ExtractSpec (spec) where
+
+import Control.Monad (forM_)
+import Data.List (sort)
+import Data.Maybe (isJust)
+import Data.Set qualified as Set
+import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
+import Lockness.Ledgers.Archive.Types
+import Test.Fixtures
+import Test.Hspec
+import Test.Independent
+
+spec :: Spec
+spec = describe "block extraction" $ do
+    names <- runIO fixtureNames
+    fixtures <- runIO (mapM fixture names)
+
+    it "has a fixture for every era" $
+        Set.fromList [exEra (expectedFromWire (fxWire fx)) | fx <- fixtures]
+            `shouldBe` Set.fromList [0 .. 7]
+
+    it "the fixtures carry every feature the extraction must read" $ do
+        let txs = concatMap (exTxs . expectedFromWire . fxWire) fixtures
+        all etValid txs `shouldBe` False
+        any (isJust . etCollateralReturn) txs
+            `shouldBe` True
+        all (null . etCollateralInputs) txs `shouldBe` False
+        all (null . etMint) txs `shouldBe` False
+        all (all (null . eoAssets) . etOutputs) txs `shouldBe` False
+        any (any (\(_, _, burn) -> burn) . etMint) txs `shouldBe` True
+
+    forM_ names $ \name ->
+        it ("reads " <> name <> " as the block says") $ do
+            fx <- fixture name
+            let facts = extractBlockFacts (fxBlock fx)
+                expected = expectedFromWire (fxWire fx)
+                txs = bfTxs facts
+            bfIsBoundary facts `shouldBe` (exEra expected == 0)
+            length txs `shouldBe` length (exTxs expected)
+            forM_ (zip3 [0 ..] txs (exTxs expected)) $ \(position, got, want) -> do
+                tfPosition got `shouldBe` position
+                unTxId (tfId got) `shouldBe` etId want
+                tfValid got `shouldBe` etValid want
+                sort (refPair <$> tfInputs got) `shouldBe` sort (etInputs want)
+                sort (refPair <$> tfCollateralInputs got)
+                    `shouldBe` sort (etCollateralInputs want)
+                map outputPair (tfOutputs got)
+                    `shouldBe` map expectedPair (etOutputs want)
+                map outputPair (maybe [] pure (tfCollateralReturn got))
+                    `shouldBe` map expectedPair (maybe [] pure (etCollateralReturn want))
+                map (orIndex . ofRef) (tfOutputs got)
+                    `shouldBe` [0 .. fromIntegral (length (tfOutputs got)) - 1]
+                map (orTx . ofRef) (tfOutputs got)
+                    `shouldBe` map (const (tfId got)) (tfOutputs got)
+                map (orIndex . ofRef) (maybe [] pure (tfCollateralReturn got))
+                    `shouldBe` [ fromIntegral (length (tfOutputs got))
+                               | Just _ <- [tfCollateralReturn got]
+                               ]
+                Set.fromList [(aiPolicy a, aiName a) | a <- tfMint got]
+                    `shouldBe` Set.fromList [(p, n) | (p, n, _) <- etMint want]
+                tfBytes got `shouldBe` etBytes want
+  where
+    refPair (OutputRef tx ix) = (unTxId tx, fromIntegral ix)
+    outputPair o =
+        ( ofAddress o
+        , fromIntegral (ofSize o) :: Int
+        , Set.fromList [(aiPolicy a, aiName a) | a <- ofAssets o]
+        )
+    expectedPair o = (eoAddress o, eoSize o, Set.fromList (eoAssets o))

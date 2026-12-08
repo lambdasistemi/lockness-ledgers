@@ -36,7 +36,10 @@ library
   default-language: GHC2021
   exposed-modules:
     Lockness.Ledgers.Archive.Columns
+    Lockness.Ledgers.Archive.Extract
     Lockness.Ledgers.Archive.Node
+    Lockness.Ledgers.Archive.Scan
+    Lockness.Ledgers.Archive.Stream
     Lockness.Ledgers.Archive.Types
 
   build-depends:
@@ -44,23 +47,40 @@ library
     , base16-bytestring
     , binary
     , bytestring
-    , cardano-ledger-byron
-    , cardano-node-clients
+    , cardano-crypto-class
     , cborg
+    , cardano-crypto-wrapper
+    , cardano-ledger-allegra
+    , cardano-ledger-alonzo
+    , cardano-ledger-babbage
+    , cardano-ledger-binary
+    , cardano-ledger-byron
+    , cardano-ledger-core
+    , cardano-ledger-mary
+    , cardano-ledger-read
+    , cardano-node-clients
+    , cardano-node-clients:block-indexer
     , chain-follower
     , containers
     , contra-tracer
     , data-default-class
     , dependent-map
     , dependent-sum
+    , directory
+    , filepath
     , lens
+    , microlens
     , ouroboros-consensus
     , ouroboros-consensus:cardano
     , ouroboros-consensus:protocol
     , ouroboros-network:api
+    , process
     , rocksdb-haskell-jprupp
     , rocksdb-kv-transactions
     , rocksdb-kv-transactions:kv-transactions
+    , some
+    , stm
+    , time
 
 executable archive-scan
   import:           warnings
@@ -83,7 +103,24 @@ test-suite archive-tests
   main-is:          Main.hs
   default-language: GHC2021
   ghc-options:      -threaded
+  other-modules:
+    Test.Archive
+    Test.Cbor
+    Test.ExtractSpec
+    Test.Fixtures
+    Test.Independent
+    Test.ScanSpec
+    Test.StreamSpec
+
   build-depends:
     , base >=4 && <5
+    , base16-bytestring
+    , bytestring
+    , cardano-crypto-class
+    , cardano-node-clients
+    , containers
+    , directory
+    , filepath
     , hspec
     , lockness-ledgers
+    , rocksdb-kv-transactions:kv-transactions

@@ -1,1 +1,5 @@
 - ignore: {name: "Use camelCase"}
+# GHC warns about head and tail; the tests index lists instead.
+- ignore: {name: "Use head"}
+# A rank-2 field cannot be eta-reduced.
+- ignore: {name: "Avoid lambda", within: Lockness.Ledgers.Archive.Scan.withArchiveHandle}
