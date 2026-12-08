@@ -53,7 +53,7 @@ A sync that has not reached the tip is never shown as a duration: its cell reads
 
 | Column | Definition | Recipe |
 |---|---|---|
-| Initial sync | elapsed time from the start of the run to the first sample at which the service reports it is ready. The service may have been ready earlier, so the cell states by how much at most: the gap to the sample before it, taken from the recorded samples | `just sync-summary <network>` |
+| Initial sync | elapsed time from the start of the run to the first sample at which the service reports it is ready. The service may have been ready earlier, so the cell states by how much at most: the gap to the last sample before it that read not-ready, taken from the recorded samples. The duration and the gap are shown rounded up to the next tenth, never down | `just sync-summary <network>` |
 | Disk at tip | size in bytes of the database directory once the service is ready | `just tip-footprint <network>` |
 | Memory at tip | resident memory of the service process at its latest sample once it is ready | `just tip-footprint <network>` |
 | Rollback at maximum depth | storage and time to undo the blocks of the deepest rollback the chain allows | measured in a later change |

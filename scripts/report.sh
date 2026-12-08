@@ -81,6 +81,10 @@ def bytes:
   else "\(. / 1073741824 | f1) GiB" end;
 def duration: if . < 3600 then "\(. / 60 | f1) min" else "\(. / 3600 | f1) h" end;
 def span: if . < 120 then "\(.) s" else duration end;
+# an upper bound is shown rounded up to the tenth, never to the nearest
+def c1($unit): (. * 10 / $unit | ceil) as $n | "\($n / 10 | floor).\($n % 10)";
+def duration_up: if . < 3600 then "\(c1(60)) min" else "\(c1(3600)) h" end;
+def span_up: if . < 120 then "\(.) s" else duration_up end;
 def num: type == "number";
 def has_hex64: type == "string" and test("^[0-9a-f]{64}$");
 
@@ -105,7 +109,7 @@ def columns: [
 def value($id):
   if $id == "sync" then
     (if (.duration_s | num) and (.duration_resolution_s | num)
-     then "\(.duration_s | duration) (up to \(.duration_resolution_s | span) late)" else null end)
+     then "\(.duration_s | duration_up) (up to \(.duration_resolution_s | span_up) late)" else null end)
   elif $id == "disk" then (if (.db_bytes | num) then .db_bytes | bytes else null end)
   elif $id == "memory" then (if (.rss_kb | num) then .rss_kb * 1024 | bytes else null end)
   elif $id == "rollback" then (if (.rollback_s | num) then .rollback_s | duration else null end)
