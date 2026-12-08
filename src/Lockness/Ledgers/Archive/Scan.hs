@@ -21,6 +21,7 @@ module Lockness.Ledgers.Archive.Scan
     , ArchiveHandle (..)
     , withArchiveHandle
     , resumePoints
+    , reconcileStreams
 
       -- * Applying blocks
     , applyBlockFacts
@@ -93,6 +94,7 @@ import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
 import Lockness.Ledgers.Archive.Stream
     ( Streams
     , appendBlock
+    , clearStreams
     , closeStreams
     , cutAfter
     , cutStreams
@@ -461,7 +463,7 @@ scanWith cfg handle counters reached = do
         offered
             | populated = headerPointOf <$> points
             | otherwise = [startHeaderPoint (scStart cfg)]
-    forM_ (take 1 points) (cutAfter (scOutputDir cfg) . bpSlot)
+    reconcileStreams handle (scOutputDir cfg)
     lastRef <- newIORef AtOrigin
     now <- getCurrentTime
     progress <- newIORef (now, 0)
@@ -647,3 +649,14 @@ joinAttempt
     :: Either SomeException (Either SomeException ())
     -> Either SomeException ()
 joinAttempt = either Left id
+
+{- | Bring the files beside the database back to its newest committed
+block. A block is written to the files before its transaction commits,
+so a stop in between leaves a block there that the database never took.
+-}
+reconcileStreams :: ArchiveHandle -> FilePath -> IO ()
+reconcileStreams handle dir = do
+    points <- ahRead handle resumePoints
+    case points of
+        [] -> clearStreams dir
+        newest : _ -> cutAfter dir (bpSlot newest)

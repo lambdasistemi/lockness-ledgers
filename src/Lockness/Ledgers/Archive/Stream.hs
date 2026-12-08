@@ -32,6 +32,7 @@ module Lockness.Ledgers.Archive.Stream
     , appendBlock
     , cutAfter
     , cutStreams
+    , clearStreams
     , liveOutputList
     , changeStreamPath
     , statsPath
@@ -272,3 +273,10 @@ liveOutputList streamPath outPath = do
     withBinaryFile outPath WriteMode $ \h ->
         forM_ live $ \line -> BS.hPut h line >> BS.hPut h "\n"
     pure (length live)
+
+-- | Empty both files of a directory, when they exist.
+clearStreams :: FilePath -> IO ()
+clearStreams dir =
+    forM_ [changeStreamPath dir, statsPath dir] $ \path -> do
+        exists <- doesFileExist path
+        when exists $ withBinaryFile path ReadWriteMode (`hSetFileSize` 0)

@@ -17,7 +17,9 @@ import Data.Word (Word64)
 import Database.KV.Transaction (query)
 import Lockness.Ledgers.Archive.Columns
 import Lockness.Ledgers.Archive.Scan
+import Lockness.Ledgers.Archive.Stream
 import Lockness.Ledgers.Archive.Types
+import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import Test.Archive
 import Test.Fixtures
@@ -341,5 +343,42 @@ spec = describe "the archive database" $ do
                     applyBlocks' handle (drop 2 runFixtures)
                     indexed <- ahRead handle (entries TxIndexCol)
                     length indexed `shouldBe` length (concatMap txsOf runFixtures)
+        it
+            "brings the change stream and the statistics back to the committed block after a stop before the commit"
+            $ withTempDirectory
+            $ \dir -> do
+                let files = dir </> "files"
+                    reference = dir </> "reference"
+                    database = dir </> "db"
+                    both path =
+                        (,) <$> readFile (changeStreamPath path) <*> readFile (statsPath path)
+                createDirectory files
+                createDirectory reference
+                referenceStreams <- openStreams reference 0
+                forM_ (take 2 runFixtures) (appendBlock referenceStreams . factsOf)
+                closeStreams referenceStreams
+                -- the first block reaches the files and the stop comes before its commit
+                withArchiveHandle database noFilters 2160 $ \handle -> do
+                    reconcileStreams handle files
+                    streams <- openStreams files 0
+                    appendBlock streams (factsOf (runFixtures !! 0))
+                    closeStreams streams
+                withArchiveHandle database noFilters 2160 $ \handle -> do
+                    reconcileStreams handle files
+                    both files `shouldReturn` ("", "")
+                    streams <- openStreams files 0
+                    forM_ (take 2 runFixtures) $ \fx -> do
+                        appendBlock streams (factsOf fx)
+                        applyBlocks handle False [fx]
+                    -- the third block reaches the files and the stop comes before its commit
+                    appendBlock streams (factsOf (runFixtures !! 2))
+                    closeStreams streams
+                withArchiveHandle database noFilters 2160 $ \handle -> do
+                    reconcileStreams handle files
+                    (change, stats) <- both files
+                    (wantChange, wantStats) <- both reference
+                    change `sameLines` wantChange
+                    stats `sameLines` wantStats
+                    length change `shouldSatisfy` (> 0)
   where
     applyBlocks' handle = applyBlocks handle True
