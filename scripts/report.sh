@@ -106,10 +106,14 @@ $host[0].hardware as $hw
 | ([ $res | to_entries[] | .key as $f | .value as $r
      | ($f | split("/")) as [$net, $file]
      | (if ($r.recipe | type) != "string" then "\($f): missing recipe" else empty end),
-       (if (["measured", "in-progress"] | index($r.status)) == null then "\($f): status must be measured or in-progress" else empty end),
+       (if (["measured", "in-progress", "tip-moved"] | index($r.status)) == null then "\($f): status must be measured, in-progress or tip-moved" else empty end),
        (if ($r.chain_point.slot | num | not) then "\($f): missing chain_point.slot" else empty end),
        (if ($r.chain_point.block_hash | type) != "string" then "\($f): missing chain_point.block_hash"
         elif ($r.chain_point.block_hash | has_hex64 | not) then "\($f): chain_point.block_hash is not 64 hexadecimal digits"
+        else empty end),
+       (if $r.status == "tip-moved" then
+          (if ($r.chain_point_after.slot | num | not) then "\($f): missing chain_point_after.slot" else empty end),
+          (if ($r.chain_point_after.block_hash | has_hex64 | not) then "\($f): missing chain_point_after.block_hash" else empty end)
         else empty end),
        (if ($r.hardware | type) != "string" then "\($f): missing hardware"
         elif $r.hardware != $hid then "\($f): unknown hardware \($r.hardware)"
@@ -131,6 +135,8 @@ $host[0].hardware as $hw
              else {err: "no result and no pending reason for \($ck)"} end)
           elif $r.status == "in-progress" then
             {text: "pending (sync in progress at slot \($r.processed_slot // $r.chain_point.slot))"}
+          elif $r.status == "tip-moved" then
+            {text: "pending (tip moved during the sample from slot \($r.chain_point.slot) to slot \($r.chain_point_after.slot))"}
           else
             ($r | value($c.id)) as $v
             | if $v != null then {text: "\($v) [^\($net)-\($p.id)-\($c.kind)]", footnote: "\($net)-\($p.id)-\($c.kind)", point: $r.chain_point}
