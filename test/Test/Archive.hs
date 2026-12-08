@@ -10,6 +10,7 @@ module Test.Archive
     , factsOf
     , applyBlocks
     , withTempDirectory
+    , fakeNode
     , applyWithSides
     , sameLines
     , entries
@@ -28,6 +29,10 @@ import Database.KV.Cursor (Entry (..), firstEntry, nextEntry)
 import Database.KV.Transaction (GCompare, KV, Transaction, iterating)
 import Lockness.Ledgers.Archive.Columns (ArchiveTx, Cols (..))
 import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
+import Lockness.Ledgers.Archive.Node
+    ( NodeConnection (..)
+    , NodeRefusal (..)
+    )
 import Lockness.Ledgers.Archive.Scan
     ( ArchiveHandle (..)
     , withArchiveHandle
@@ -170,3 +175,15 @@ applyWithSides handle fx sides = do
     case Map.lookup (fxName fx) records of
         Nothing -> fail ("no record of " <> fxName fx)
         Just r -> ahApply handle False (factsOf fx) (rcPredecessor r) sides
+
+-- | A node that serves the fixtures: the block after a point is the fixture fetched after it.
+fakeNode :: Map String Recorded -> [Fixture] -> NodeConnection
+fakeNode records fixtures =
+    NodeConnection $ \point ->
+        pure $ case [ fxBlock fx
+                    | fx <- fixtures
+                    , Just r <- [Map.lookup (fxName fx) records]
+                    , rcPredecessor r == point
+                    ] of
+            block : _ -> Right block
+            [] -> Left (PredecessorUnknown point)

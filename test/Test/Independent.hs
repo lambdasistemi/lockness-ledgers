@@ -8,6 +8,7 @@ module Test.Independent
     , ExpectedTx (..)
     , ExpectedOutput (..)
     , expectedFromWire
+    , blake2b
     ) where
 
 import Cardano.Crypto.Hash (Blake2b_256, Hash, hashToBytes, hashWith)

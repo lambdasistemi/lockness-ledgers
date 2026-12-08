@@ -37,6 +37,8 @@ library
   exposed-modules:
     Lockness.Ledgers.Archive.Columns
     Lockness.Ledgers.Archive.Extract
+    Lockness.Ledgers.Archive.Fetch
+    Lockness.Ledgers.Archive.Lineage
     Lockness.Ledgers.Archive.Node
     Lockness.Ledgers.Archive.Scan
     Lockness.Ledgers.Archive.Stream
@@ -112,6 +114,8 @@ test-suite archive-tests
     Test.Archive
     Test.Cbor
     Test.ExtractSpec
+    Test.FetchSpec
+    Test.LineageSpec
     Test.Fixtures
     Test.Independent
     Test.ScanSpec
