@@ -377,6 +377,35 @@ let
         bash scripts/report.sh --results "$t" --page "$t/page.md"
         expect_cell "$t/page.md" mainnet "Address tree" 1 "pending (fixture reason for mainnet/address-tree)"
 
+        # The published readiness bound never rounds down: the duration and the gap are upper bounds.
+        # Each pair is (duration, gap, expected cell); the boundaries sit one second past a display step.
+        n=0
+        while IFS='|' read -r duration gap want; do
+          n=$((n + 1))
+          t=$work/bound-$n
+          cp -r "$work/base" "$t"
+          jq --argjson d "$duration" --argjson g "$gap" '.duration_s = $d | .duration_resolution_s = $g' "$work/base/mainnet/address-tree-sync.json" >"$t/mainnet/address-tree-sync.json"
+          cp "$work/page.md" "$t/page.md"
+          bash scripts/report.sh --results "$t" --page "$t/page.md"
+          expect_cell "$t/page.md" mainnet "Address tree" 1 "$want [^mainnet-address-tree-sync]"
+        done <<'BOUNDS'
+        7200|120|2.0 h (up to 2.0 min late)
+        7201|121|2.1 h (up to 2.1 min late)
+        7200|119|2.0 h (up to 119 s late)
+        7200|3599|2.0 h (up to 60.0 min late)
+        7200|3600|2.0 h (up to 1.0 h late)
+        7200|3601|2.0 h (up to 1.1 h late)
+        7200|3610|2.0 h (up to 1.1 h late)
+        3601|60|1.1 h (up to 60 s late)
+        3599|60|60.0 min (up to 60 s late)
+        60|59|1.0 min (up to 59 s late)
+        66|59|1.1 min (up to 59 s late)
+        7200|132|2.0 h (up to 2.2 min late)
+        7200|660|2.0 h (up to 11.0 min late)
+        61|59|1.1 min (up to 59 s late)
+        BOUNDS
+        echo "ok   the readiness bound is rounded up, never down"
+
         # Paths outside the repository results are refused unless fixtures are declared.
         t=$work/confined
         cp -r "$work/base" "$t"
@@ -588,6 +617,8 @@ let
         pkgs.findutils
         pkgs.diffutils
         pkgs.python3
+        pkgs.just
+        pkgs.bash
       ];
       text = ''
         work=$(mktemp -d)
@@ -923,6 +954,101 @@ let
           exit 1
         fi
         grep -qF "unknown network" "$work/err"
+        # the ci recipe, against stand-ins for the tools it calls
+        (
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        mkdir "$work/bin"
+        TMPDIR=$work
+        export TMPDIR
+
+        # Stand-ins for the tools the recipe calls; each records its calls and answers as the case says.
+        cat >"$work/bin/nix" <<'FAKE'
+        #!${pkgs.bash}/bin/bash
+        echo "nix $*" >>"$LOG"
+        case "$1" in
+          eval)
+            case "$FAKE_LIST" in
+              fails) echo "error: flake evaluation failed" >&2; exit 1 ;;
+              empty) echo '[]' ;;
+              garbage) echo 'not json' ;;
+              two) echo '["alpha","beta"]' ;;
+            esac ;;
+          build) [ "$FAKE_BROKEN_CHECK" != "''${3##*.}" ] || exit 1 ;;
+        esac
+        FAKE
+        cat >"$work/bin/git" <<'FAKE'
+        #!${pkgs.bash}/bin/bash
+        echo "git $*" >>"$LOG"
+        [ "$FAKE_PAGE" != changed ] || exit 1
+        FAKE
+        chmod +x "$work/bin/nix" "$work/bin/git"
+
+        # run_ci <list> <broken check> <page>: the recipe against the stand-ins, its exit status in $status
+        run_ci() {
+          LOG=$work/log
+          FAKE_LIST=$1
+          FAKE_BROKEN_CHECK=$2
+          FAKE_PAGE=$3
+          export LOG FAKE_LIST FAKE_BROKEN_CHECK FAKE_PAGE
+          : >"$LOG"
+          status=0
+          PATH=$work/bin:$PATH just --justfile justfile ci >"$work/out" 2>&1 || status=$?
+        }
+        ran() { grep -qF -- "$1" "$work/log"; }
+
+        # Positive control: every discovered check is built, the report is regenerated and compared.
+        run_ci two none same
+        if [ "$status" -ne 0 ]; then
+          cat "$work/out" >&2
+          echo "FAIL the recipe rejected a healthy run" >&2
+          exit 1
+        fi
+        ran "nix build -L .#checks.x86_64-linux.alpha"
+        ran "nix build -L .#checks.x86_64-linux.beta"
+        ran "nix develop -c just report"
+        ran "git diff --exit-code docs/sizing.md"
+        echo "ok   a healthy run builds every discovered check and compares the report"
+
+        refused() {
+          if [ "$status" -eq 0 ]; then
+            cat "$work/out" >&2
+            echo "FAIL $1: the recipe succeeded" >&2
+            exit 1
+          fi
+          echo "ok   $1 refused (exit $status)"
+        }
+        nothing_after_discovery() {
+          if ran "nix build" || ran "nix develop" || ran "git diff"; then
+            echo "FAIL work went on after $1" >&2
+            exit 1
+          fi
+        }
+
+        run_ci two beta same
+        refused "a failing check"
+        ran "nix build -L .#checks.x86_64-linux.beta"
+        if ran "nix develop"; then
+          echo "FAIL the report was regenerated after a failing check" >&2
+          exit 1
+        fi
+
+        run_ci fails none same
+        refused "a failing check discovery"
+        nothing_after_discovery "the discovery failed"
+
+        run_ci garbage none same
+        refused "a discovery whose names cannot be read"
+        nothing_after_discovery "the names could not be read"
+
+        run_ci empty none same
+        refused "a discovery that finds nothing"
+        grep -qiF "no checks" "$work/out"
+        nothing_after_discovery "no check was discovered"
+
+        run_ci two none changed
+        refused "a report that differs from the committed page"
+        )
         echo "recipes-on-fixtures: all fixture cases behave as stated"
       '';
     };
