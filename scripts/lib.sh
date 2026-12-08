@@ -1,20 +1,41 @@
 #!/usr/bin/env bash
-# Shared by the result recipes. Sourced, never run.
+# Shared by the recipes. Sourced, never run.
 #
 # Environment: SIZING_ROOT (default /srv/prod-hot/lockness-sizing, where the
 # runs keep their data), RESULTS_DIR (default docs/results, where results are
-# written), API_URL (default: the API port of the run's recorded launch on the
-# loopback address).
+# written), CARDANO_ROOT (default /srv/prod-hot/cardano, read only), API_URL
+# (default: the API port of the run's recorded launch on the loopback address).
+#
+# A path override is honoured only inside the allowed root of its kind: the
+# results directory of this repository, /srv/prod-hot/lockness-sizing and
+# /srv/prod-hot/cardano. Anything else is refused before a file is written,
+# unless LOCKNESS_FIXTURES=1 declares that the run is a test on stand-in data.
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-results=${RESULTS_DIR:-$here/docs/results}
-root=${SIZING_ROOT:-/srv/prod-hot/lockness-sizing}
 recipe=$(basename "$0" .sh)
 
 die() {
   echo "$recipe: $*" >&2
   exit 1
 }
+
+# confine <what> <path> <allowed root>
+confine() {
+  local resolved
+  [[ ${LOCKNESS_FIXTURES:-} == 1 ]] && return 0
+  resolved=$(realpath -m -- "$2")
+  [[ $resolved == "$3" || $resolved == "$3"/* ]] || die "$1 $2 is outside the allowed $3"
+}
+
+confine_defaults() {
+  [[ -z ${RESULTS_DIR:-} ]] || confine RESULTS_DIR "$RESULTS_DIR" "$here/docs/results"
+  [[ -z ${SIZING_ROOT:-} ]] || confine SIZING_ROOT "$SIZING_ROOT" /srv/prod-hot/lockness-sizing
+  [[ -z ${CARDANO_ROOT:-} ]] || confine CARDANO_ROOT "$CARDANO_ROOT" /srv/prod-hot/cardano
+}
+confine_defaults
+
+results=${RESULTS_DIR:-$here/docs/results}
+root=${SIZING_ROOT:-/srv/prod-hot/lockness-sizing}
 
 # the network is restricted before it enters any path
 check_network() {
@@ -42,19 +63,14 @@ api_url() {
   echo "http://127.0.0.1:$port"
 }
 
-# GET <url> <body file>: prints the HTTP status; 000 when nothing answered
-http_status() {
-  curl -s -m 30 -o "$2" -w '%{http_code}' "$1" || true
-}
-
-# the body of a GET that must answer 200
+# the body of a GET that must answer 200 and complete
 api_json() {
-  local url=$1 body status
+  local url=$1 body status rc=0
   body=$(mktemp)
-  status=$(http_status "$url" "$body")
-  if [[ $status != 200 ]]; then
+  status=$(curl -s -m 30 -o "$body" -w '%{http_code}' "$url") || rc=$?
+  if [[ $rc -ne 0 || $status != 200 ]]; then
     rm -f "$body"
-    die "GET $url answered $status"
+    die "GET $url answered $status (curl exit $rc)"
   fi
   cat "$body"
   rm -f "$body"
@@ -68,11 +84,27 @@ service_point() {
     die "$api/metrics carries no lastBlockPoint of the form <block hash>@<slot>"
 }
 
-# write a result atomically: <network> <file name> <json>
-write_result() {
-  local dir=$results/$1
+# publish <network> <staged dir> <file>...
+# Replace the named files of the result directory with the staged ones. Every
+# staged file is checked first (present, and valid JSON for *.json) and copied
+# beside its destination; only then are they renamed into place, so a failure
+# earlier leaves every old file as it was.
+publish() {
+  local net=$1 stage=$2 dir f
+  shift 2
+  dir=$results/$net
   mkdir -p "$dir"
-  printf '%s\n' "$3" | jq -S . >"$dir/$2.new"
-  mv "$dir/$2.new" "$dir/$2"
-  echo "$recipe: wrote $dir/$2" >&2
+  for f in "$@"; do
+    [[ -s $stage/$f ]] || die "staged $f is missing or empty"
+    case $f in
+      *.json) jq -e . "$stage/$f" >/dev/null || die "staged $f is not valid JSON" ;;
+    esac
+  done
+  for f in "$@"; do
+    cp "$stage/$f" "$dir/$f.new" || { rm -f "$dir"/*.new; die "could not stage $f"; }
+  done
+  for f in "$@"; do
+    mv -f "$dir/$f.new" "$dir/$f"
+    echo "$recipe: wrote $dir/$f" >&2
+  done
 }

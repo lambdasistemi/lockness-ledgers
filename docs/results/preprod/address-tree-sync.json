@@ -1,20 +1,20 @@
 {
   "chain_point": {
-    "block_hash": "f52f024e28d687059cfc42419f20822170d87e995f59a187647a9bd803e7f0ad",
-    "slot": 35414719
+    "block_hash": "b4e4e8f7d865f780cfa4f538190559aeadaff57cd7af6cb40849e9bc0e04f3e5",
+    "slot": 54196068
   },
-  "elapsed_s": 1804,
+  "elapsed_s": 3006,
   "hardware": "sizing-host",
   "network": "preprod",
   "part": "address-tree",
-  "processed_slot": 34255705,
+  "processed_slot": 54140201,
   "recipe": "sync-summary preprod",
   "service": {
     "image": "ghcr.io/lambdasistemi/cardano-utxo-csmt/cardano-utxo-csmt:f513705",
     "image_id": "sha256:1c0c807bb1d6408ca9970ae9750d708a40a2ccd1f8247c3ccf0d477ad54032f0"
   },
-  "slots_per_s": 18967.1973,
+  "slots_per_s": 17997.7778,
   "started_utc": "2026-12-08T19:09:21Z",
   "status": "in-progress",
-  "tip_slot": 141075558
+  "tip_slot": 141076760
 }

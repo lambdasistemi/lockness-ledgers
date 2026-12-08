@@ -23,6 +23,12 @@ let
             if "broken" in self.path:
                 self.send_error(500)
                 return
+            if "truncated" in self.path:
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"x" * 10)
+                return
             if mode == "moving" and self.path == "/metrics":
                 calls += 1
                 body = json.dumps({"lastBlockPoint": "%s@%d" % ("d" * 64, 1000 + calls)}).encode()
@@ -91,6 +97,8 @@ let
       text = ''
         work=$(mktemp -d)
         trap 'rm -rf "$work"' EXIT
+        LOCKNESS_FIXTURES=1
+        export LOCKNESS_FIXTURES
         networks="preprod mainnet"
         rows="Address tree|Asset tree|Retained chain points|Archive index|Archive filtered copy|Lineage indexes"
         header="Part|Initial sync|Disk at tip|Memory at tip|Rollback at maximum depth|Answer size|Proof size|Latency"
@@ -205,6 +213,8 @@ let
       text = ''
         work=$(mktemp -d)
         trap 'rm -rf "$work"' EXIT
+        LOCKNESS_FIXTURES=1
+        export LOCKNESS_FIXTURES
         hash_a=$(printf 'a%.0s' $(seq 1 64))
         hash_b=$(printf 'b%.0s' $(seq 1 64))
         hash_c=$(printf 'c%.0s' $(seq 1 64))
@@ -217,7 +227,7 @@ let
           jq -n --arg h "$hash_a" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", db_bytes: 53687091200, rss_kb: 2097152}' >"$d/preprod/address-tree-tip.json"
           jq -n --arg h "$hash_b" '{recipe: "sync-summary preprod", network: "preprod", part: "address-tree", status: "in-progress", chain_point: {slot: 777, block_hash: $h}, hardware: "fixture-host", processed_slot: 777, elapsed_s: 600, slots_per_s: 1.5}' >"$d/preprod/address-tree-sync.json"
           jq -n --arg h "$hash_a" '{recipe: "request-sample preprod 2", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", outputs: 2, utxos_by_address: {answer_bytes: {p50: 2048, p90: 3072, p99: 3072, max: 3072}}, proof: {bytes: {p50: 4096, p90: 5120, p99: 5120, max: 5120}, latency_ms: {p50: 12.5, p90: 40, p99: 80, max: 80}}}' >"$d/preprod/address-tree-requests.json"
-          jq -n --arg h "$hash_c" '{recipe: "sync-summary mainnet", network: "mainnet", part: "address-tree", status: "measured", chain_point: {slot: 888888, block_hash: $h}, hardware: "fixture-host", duration_s: 7200, peak_rss_kb: 1024, cpu_seconds: 100, db_bytes: 107374182400}' >"$d/mainnet/address-tree-sync.json"
+          jq -n --arg h "$hash_c" '{recipe: "sync-summary mainnet", network: "mainnet", part: "address-tree", status: "measured", chain_point: {slot: 888888, block_hash: $h}, hardware: "fixture-host", duration_s: 7200, duration_resolution_s: 60, peak_rss_kb: 1024, cpu_seconds: 100, db_bytes: 107374182400}' >"$d/mainnet/address-tree-sync.json"
           jq -n --arg h "$hash_c" '{recipe: "tip-footprint mainnet", network: "mainnet", part: "address-tree", status: "in-progress", chain_point: {slot: 9999, block_hash: $h}, hardware: "fixture-host", processed_slot: 9999}' >"$d/mainnet/address-tree-tip.json"
           jq -n --arg h "$hash_c" '{recipe: "request-sample mainnet 2", network: "mainnet", part: "address-tree", status: "tip-moved", chain_point: {slot: 100, block_hash: $h}, chain_point_after: {slot: 101, block_hash: $h}, hardware: "fixture-host", outputs: 2}' >"$d/mainnet/address-tree-requests.json"
         }
@@ -275,7 +285,7 @@ let
         expect_cell "$page" preprod "Address tree" 5 "2.0 KiB [^preprod-address-tree-requests]"
         expect_cell "$page" preprod "Address tree" 6 "4.0 KiB [^preprod-address-tree-requests]"
         expect_cell "$page" preprod "Address tree" 7 "p50 12.5 ms, p99 80.0 ms [^preprod-address-tree-requests]"
-        expect_cell "$page" mainnet "Address tree" 1 "2.0 h [^mainnet-address-tree-sync]"
+        expect_cell "$page" mainnet "Address tree" 1 "2.0 h (up to 60 s late) [^mainnet-address-tree-sync]"
         expect_cell "$page" mainnet "Address tree" 2 "pending (sync in progress at slot 9999)"
         expect_cell "$page" mainnet "Address tree" 3 "pending (sync in progress at slot 9999)"
         expect_cell "$page" mainnet "Address tree" 5 "pending (tip moved during the sample from slot 100 to slot 101)"
@@ -326,6 +336,11 @@ let
         refuse no-chain-point "preprod/address-tree-requests.json: missing chain_point.slot" preprod/address-tree-requests.json 'del(.chain_point)'
         refuse no-hardware "mainnet/address-tree-sync.json: missing hardware" mainnet/address-tree-sync.json 'del(.hardware)'
         refuse unknown-hardware "mainnet/address-tree-sync.json: unknown hardware nowhere" mainnet/address-tree-sync.json '.hardware = "nowhere"'
+        refuse network-mismatch "preprod/address-tree-tip.json: network is mainnet, expected preprod" preprod/address-tree-tip.json '.network = "mainnet"'
+        refuse part-mismatch "preprod/address-tree-tip.json: part is asset-tree, expected address-tree" preprod/address-tree-tip.json '.part = "asset-tree"'
+        refuse blank-pending-reason "pending reason for preprod/asset-tree is empty or not text" pending.json '."preprod/asset-tree" = "   "'
+        refuse non-text-pending-reason "pending reason for preprod/asset-tree is empty or not text" pending.json '."preprod/asset-tree" = 5'
+        refuse orphan-pending-entry "pending entry preprod/adress-tree names no cell" pending.json '. + {"preprod/adress-tree": "typo"}'
         refuse tip-moved-without-second-point "mainnet/address-tree-requests.json: missing chain_point_after.slot" mainnet/address-tree-requests.json 'del(.chain_point_after.slot)'
         refuse in-progress-without-point "preprod/address-tree-sync.json: missing chain_point.block_hash" preprod/address-tree-sync.json 'del(.chain_point.block_hash)'
         refuse short-block-hash "mainnet/address-tree-tip.json: chain_point.block_hash is not 64 hexadecimal digits" mainnet/address-tree-tip.json '.chain_point.block_hash = "abc"'
@@ -346,6 +361,26 @@ let
         fi
         grep -qF -- "field absent and no pending reason for preprod/address-tree/memory" "$t/err"
         echo "ok   unreadable field without a reason refused"
+
+        # A sync whose sample gap is not recorded has no honest precision: pending, not a bare duration.
+        t=$work/no-precision
+        cp -r "$work/base" "$t"
+        jq 'del(.duration_resolution_s)' "$work/base/mainnet/address-tree-sync.json" >"$t/mainnet/address-tree-sync.json"
+        cp "$work/page.md" "$t/page.md"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" mainnet "Address tree" 1 "pending (fixture reason for mainnet/address-tree)"
+
+        # Paths outside the repository results are refused unless fixtures are declared.
+        t=$work/confined
+        cp -r "$work/base" "$t"
+        cp "$work/page.md" "$t/page.md"
+        if env -u LOCKNESS_FIXTURES bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator wrote outside the allowed paths" >&2
+          exit 1
+        fi
+        grep -qF "outside the allowed" "$t/err"
+        cmp "$work/page.md" "$t/page.md"
+        echo "ok   paths outside the repository are refused before any write"
 
         # A page lacking a generated region marker is refused, naming the marker.
         t=$work/refuse-marker
@@ -442,7 +477,7 @@ let
           done
           return 1
         }
-        SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano MIN_FREE_GB=0 SAMPLE_INTERVAL_S=1 \
+        LOCKNESS_FIXTURES=1 SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano MIN_FREE_GB=0 SAMPLE_INTERVAL_S=1 \
           bash scripts/sync-start.sh preview 18999 "$fake" >"$work/start.out"
         run=$work/root/preview
         grep -q '^binary=' "$run/run.env"
@@ -457,18 +492,58 @@ let
         fi
         awk -F'\t' 'NR > 1 && NF != 11 { bad = 1 } END { exit bad }' "$run/samples.tsv"
         echo "launch-matches-run: a started run is sampled with eleven columns ($rows rows)"
-        if SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano SAMPLE_INTERVAL_S=1 bash scripts/sync-start.sh preview 18999 "$fake" 2>"$work/err"; then
+        if LOCKNESS_FIXTURES=1 SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano SAMPLE_INTERVAL_S=1 bash scripts/sync-start.sh preview 18999 "$fake" 2>"$work/err"; then
           echo "launch-matches-run: a second launch over an existing database was accepted" >&2
           exit 1
         fi
         grep -qF "refusing" "$work/err"
 
-        # a volume below the free-space floor stops the run it started, and says so
-        SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano MIN_FREE_GB=999999999 SAMPLE_INTERVAL_S=1 \
+        # a path override outside the allowed roots is refused before anything is written
+        if env -u LOCKNESS_FIXTURES SIZING_ROOT="$work/elsewhere" bash scripts/sync-start.sh preview 18997 "$fake" 2>"$work/err"; then
+          echo "launch-matches-run: a launch wrote outside the allowed roots" >&2
+          exit 1
+        fi
+        grep -qF "outside the allowed" "$work/err"
+        test ! -e "$work/elsewhere"
+        echo "launch-matches-run: a path override outside the allowed roots is refused"
+
+        # a volume below the free-space floor stops the run it started: INT first, then TERM
+        LOCKNESS_FIXTURES=1 SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano MIN_FREE_GB=999999999 SAMPLE_INTERVAL_S=1 STOP_GRACE_S=2 \
           bash scripts/sync-start.sh preprod 18998 "$fake" >"$work/start.out"
         wait_ended "$work/root/preprod"
         grep -q '^[0-9TZ:-]* STOP free=' "$work/root/preprod/run.env"
-        echo "launch-matches-run: the free-space floor is enforced"
+        grep -q 'STOP signal=INT pid=' "$work/root/preprod/run.env"
+        grep -q 'STOPPED pid=[0-9]* after signal=TERM' "$work/root/preprod/run.env"
+        echo "launch-matches-run: the free-space floor stops the recorded process"
+
+        # a process that ignores INT and TERM is killed, and every step is recorded
+        stubborn=$work/stubborn-bin
+        printf '#!%s\n' "${pkgs.bash}/bin/bash" >"$stubborn"
+        cat >>"$stubborn" <<'STUBBORN'
+        trap "" INT TERM
+        db=
+        while [ $# -gt 0 ]; do
+          case $1 in
+            --db-path) db=$2; shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        mkdir -p "$db"
+        while :; do sleep 1; done
+        STUBBORN
+        chmod +x "$stubborn"
+        LOCKNESS_FIXTURES=1 SIZING_ROOT=$work/root CARDANO_ROOT=$work/cardano MIN_FREE_GB=999999999 SAMPLE_INTERVAL_S=1 STOP_GRACE_S=2 \
+          bash scripts/sync-start.sh mainnet 18996 "$stubborn" >"$work/start.out"
+        wait_ended "$work/root/mainnet"
+        for step in 'STOP signal=INT pid=' 'STOP signal=TERM pid=' 'STOP signal=KILL pid=' 'STOPPED pid=[0-9]* after signal=KILL'; do
+          grep -q "$step" "$work/root/mainnet/run.env"
+        done
+        stubborn_pid=$(sed -n 's/^pid=//p' "$work/root/mainnet/run.env")
+        if kill -0 "$stubborn_pid" 2>/dev/null; then
+          echo "launch-matches-run: the stand-in that ignores INT and TERM is still running" >&2
+          exit 1
+        fi
+        echo "launch-matches-run: a process that ignores INT and TERM is killed, every step recorded"
 
         echo "launch-matches-run: ''${#recorded[@]} recorded launches reproduced"
       '';
@@ -517,7 +592,7 @@ let
         mkdir -p "$results/preprod" "$root/preprod/db" "$api"
         jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk"}}}' >"$results/host.json"
         head -c 1000000 /dev/zero >"$root/preprod/db/data"
-        printf 'network=preprod\nstart_utc=2026-12-08T19:09:21Z\nstart_epoch=1796756961\nimage=ghcr.io/example/fixture:abc id=sha256:fixture\ncommand=docker run fixture\n' >"$root/preprod/run.env"
+        printf 'network=preprod\nstart_utc=2026-12-08T19:09:21Z\nstart_epoch=1796756961\nimage=ghcr.io/example/fixture:abc id=sha256:fixture\ncommand=docker run fixture\npid=4242\nproc_start=777\n' >"$root/preprod/run.env"
         printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\n' >"$root/preprod/samples.tsv"
         row() { printf '%s\t%s\t%s\t%s\t%s\t-\t-\t%s\t196\t%s\n' "$@" >>"$root/preprod/samples.tsv"; }
         row 2026-12-08T19:09:21Z 0 100 100 10 1000 '{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}'
@@ -528,14 +603,20 @@ let
         printf '{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}' >"$api/ready"
         jq -n --arg h "$hash_d" '{lastBlockPoint: "\($h)@101", syncPhase: "synced", utxoChangesCount: 7}' >"$api/metrics"
 
+        LOCKNESS_FIXTURES=1
         SIZING_ROOT=$root
         RESULTS_DIR=$results
-        export SIZING_ROOT RESULTS_DIR
+        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR
         start_server "$api" static
+
+        # the files of a result directory, to prove that a refusal replaced none of them
+        sums() { (cd "$results/preprod" && sha256sum -- * | sort); }
+        listing=$results/preprod/address-tree-merkle-roots.json
 
         # sync-summary, a run that reached the tip. The samples of the running syncs
         # carry no block hash, so the point of the first ready sample is resolved
-        # from /merkle-roots; the later point /metrics reports must not be attached.
+        # from /merkle-roots, and the response used is kept; the later point /metrics
+        # reports must not be attached.
         hash_e=$(printf 'e%.0s' $(seq 1 64))
         hash_f=$(printf 'f%.0s' $(seq 1 64))
         jq -n --arg d "$hash_d" --arg e "$hash_e" --arg f "$hash_f" '[{blockHash: $f, merkleRoot: $f, slotNo: 99}, {blockHash: $e, merkleRoot: $f, slotNo: 100}, {blockHash: $d, merkleRoot: $f, slotNo: 101}]' >"$api/merkle-roots"
@@ -544,12 +625,14 @@ let
         jq -e --arg h "$hash_e" '
           .status == "measured" and .recipe == "sync-summary preprod" and .part == "address-tree"
           and .hardware == "fixture-host" and .chain_point == {slot: 100, block_hash: $h}
-          and .duration_s == 120 and .peak_rss_kb == 3500 and .cpu_seconds == 120
+          and .chain_point_source == "block-listing"
+          and .duration_s == 120 and .duration_resolution_s == 60 and .peak_rss_kb == 3500 and .cpu_seconds == 120
           and .db_bytes == 2147483648 and .ready_processed_slot == 100
           and .started_utc == "2026-12-08T19:09:21Z"' "$r" >/dev/null
         cmp "$root/preprod/run.env" "$results/preprod/address-tree-run.env"
         cmp "$root/preprod/samples.tsv" "$results/preprod/address-tree-samples.tsv"
-        echo "ok   sync-summary measured, readiness point resolved from /merkle-roots"
+        cmp "$api/merkle-roots" "$listing"
+        echo "ok   sync-summary measured, readiness point resolved from the kept block listing"
 
         # a sampler that records the point with every sample is used without any lookup
         mv "$api/merkle-roots" "$work/merkle-roots.kept"
@@ -560,19 +643,45 @@ let
         row11 2026-12-08T19:11:21Z 120 3000 3500 12000 2147483648 '{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}' "$hash_f@100"
         row11 2026-12-08T19:12:21Z 180 3100 3600 18000 2200000000 '{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}' "$hash_d@101"
         bash scripts/sync-summary.sh preprod
-        jq -e --arg h "$hash_f" '.status == "measured" and .chain_point == {slot: 100, block_hash: $h} and .duration_s == 120' "$r" >/dev/null
+        jq -e --arg h "$hash_f" '.status == "measured" and .chain_point == {slot: 100, block_hash: $h} and .chain_point_source == "sample" and .duration_s == 120' "$r" >/dev/null
+        test ! -e "$listing"
         echo "ok   sync-summary uses the point recorded with the first ready sample"
 
-        # neither recorded nor resolvable: no result rather than a later point
-        rm -f "$r"
-        cp "$work/samples-legacy.tsv" "$root/preprod/samples.tsv"
+        # a recorded point at another slot than the sample reports is not that sample's point
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n' >"$root/preprod/samples.tsv"
+        row11 2026-12-08T19:10:21Z 60 2000 2500 6000 1073741824 '{"processedSlot":95,"ready":false,"slotsBehind":5,"tipSlot":100}' "$hash_d@95"
+        row11 2026-12-08T19:11:21Z 120 3000 3500 12000 2147483648 '{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}' "$hash_d@101"
+        cp "$work/merkle-roots.kept" "$api/merkle-roots"
+        bash scripts/sync-summary.sh preprod
+        jq -e --arg h "$hash_e" '.chain_point == {slot: 100, block_hash: $h} and .chain_point_source == "block-listing"' "$r" >/dev/null
+        cmp "$api/merkle-roots" "$listing"
+        echo "ok   sync-summary falls back to the block listing when the recorded point is at another slot"
+
+        # neither a matching recorded point nor a listing entry: no result, and nothing replaced
+        rm -f "$api/merkle-roots"
+        before=$(sums)
         if bash scripts/sync-summary.sh preprod 2>"$work/err"; then
           echo "FAIL sync-summary accepted a readiness point it cannot establish" >&2
           exit 1
         fi
-        test ! -e "$r"
+        test "$(sums)" = "$before"
         grep -qF "chain point at readiness" "$work/err"
-        echo "ok   sync-summary refuses when the readiness point cannot be established"
+        echo "ok   sync-summary refuses when the readiness point cannot be established, replacing nothing"
+
+        # paths outside the allowed roots are refused before anything is written
+        if env -u LOCKNESS_FIXTURES bash scripts/sync-summary.sh preprod 2>"$work/err"; then
+          echo "FAIL sync-summary wrote outside the allowed roots" >&2
+          exit 1
+        fi
+        grep -qF "outside the allowed" "$work/err"
+        test "$(sums)" = "$before"
+        if env -u LOCKNESS_FIXTURES RESULTS_DIR="$work/elsewhere" bash scripts/host-facts.sh 2>"$work/err"; then
+          echo "FAIL host-facts wrote outside the allowed roots" >&2
+          exit 1
+        fi
+        grep -qF "outside the allowed" "$work/err"
+        test ! -e "$work/elsewhere"
+        echo "ok   a path override outside the allowed roots is refused"
 
         # sync-summary, a run that has not reached the tip: a state, never a duration
         cp "$work/samples-before-ready.tsv" "$root/preprod/samples.tsv"
@@ -582,6 +691,7 @@ let
           and .chain_point == {slot: 101, block_hash: $h}
           and (has("duration_s") | not) and (has("peak_rss_kb") | not)
           and (.slots_per_s > 1.41 and .slots_per_s < 1.42)' "$r" >/dev/null
+        test ! -e "$listing"
         echo "ok   sync-summary in progress carries slot, rate and elapsed time, no duration"
 
         # a first sample taken before the service knew its slot (null) is not a reading
@@ -593,17 +703,45 @@ let
         jq -e '.status == "in-progress" and .processed_slot == 70 and .elapsed_s == 120 and .slots_per_s == 1' "$r" >/dev/null
         echo "ok   sync-summary ignores a sample the service did not answer"
 
-        # tip-footprint at the tip
-        row 2026-12-08T19:11:21Z 120 3000 3500 12000 2147483648 '{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}'
-        row 2026-12-08T19:12:21Z 180 3100 3600 18000 2200000000 '{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}'
+        # tip-footprint at the tip: memory is read from the recorded process, between two equal points
+        mkdir -p "$work/proc/4242"
+        awk 'BEGIN { printf "4242 (fixture) S"; for (i = 4; i <= 52; i++) printf " %d", (i == 22 ? 777 : 0); print "" }' >"$work/proc/4242/stat"
+        printf 'Name:\tfixture\nVmHWM:\t    4300 kB\nVmRSS:\t    4200 kB\n' >"$work/proc/4242/status"
+        PROC_DIR=$work/proc
+        export PROC_DIR
         bash scripts/tip-footprint.sh preprod
         t=$results/preprod/address-tree-tip.json
         want_db=$(du -sb "$root/preprod/db" | cut -f1)
         jq -e --arg h "$hash_d" --argjson db "$want_db" '
-          .status == "measured" and .recipe == "tip-footprint preprod" and .rss_kb == 3100
-          and .db_bytes == $db and .utxo_changes_count == 7 and (has("leaf_count") | not)
+          .status == "measured" and .recipe == "tip-footprint preprod" and .rss_kb == 4200 and .hwm_kb == 4300
+          and .process_id == 4242 and .db_bytes == $db and .utxo_changes_count == 7 and (has("leaf_count") | not)
           and .chain_point == {slot: 101, block_hash: $h} and .hardware == "fixture-host"' "$t" >/dev/null
-        echo "ok   tip-footprint measured"
+        echo "ok   tip-footprint measured, memory from the recorded process"
+
+        # a process that is not the recorded one is not the service: no result, nothing replaced
+        before=$(sums)
+        sed -i 's/ 777 / 778 /' "$work/proc/4242/stat"
+        if bash scripts/tip-footprint.sh preprod 2>"$work/err"; then
+          echo "FAIL tip-footprint read the memory of a process that is not the recorded service" >&2
+          exit 1
+        fi
+        grep -qF "is not the service this run recorded" "$work/err"
+        test "$(sums)" = "$before"
+        sed -i 's/ 778 / 777 /' "$work/proc/4242/stat"
+        echo "ok   tip-footprint refuses a process that does not match the run record"
+
+        # a tip that never holds still while the footprint is read yields no footprint
+        stop_server
+        start_server "$api" moving
+        if TIP_ATTEMPTS=3 bash scripts/tip-footprint.sh preprod 2>"$work/err"; then
+          echo "FAIL tip-footprint recorded a footprint over a moving tip" >&2
+          exit 1
+        fi
+        grep -qF "the tip moved during each of 3 attempts" "$work/err"
+        test "$(sums)" = "$before"
+        stop_server
+        start_server "$api" static
+        echo "ok   tip-footprint refuses when the point moves during every attempt"
 
         # tip-footprint while syncing: a state, never a footprint
         printf '{"processedSlot":95,"ready":false,"slotsBehind":5,"tipSlot":100}' >"$api/ready"
@@ -644,6 +782,9 @@ let
         proof_sizes=$(for d in "''${drawn[@]}"; do i=''${d##*#}; echo "$((1000 * i))"; done | sort -n | paste -sd' ')
         read -r lo hi <<<"$proof_sizes"
         jq -e --argjson lo "$lo" --argjson hi "$hi" '.proof.bytes == {p50: $lo, p90: $hi, p99: $hi, max: $hi}' "$q" >/dev/null
+        raw=$results/preprod/address-tree-requests.tsv
+        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" '.raw == {file: "address-tree-requests.tsv", sha256: $sha}' "$q" >/dev/null
+        test "$(wc -l <"$raw")" -eq 5
         echo "ok   request-sample measured from the drawn outputs (proof bytes $lo and $hi)"
 
         # an output the service no longer holds (404) is counted, never timed or sized
@@ -655,6 +796,8 @@ let
           and .proof.samples == 3 and .utxos_by_address.samples == 3
           and .proof.bytes == {p50: 3000, p90: 4000, p99: 4000, max: 4000}
           and .utxos_by_address.answer_bytes == {p50: 300, p90: 400, p99: 400, max: 400}' "$q" >/dev/null
+        test "$(wc -l <"$raw")" -eq 8
+        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" '.raw.sha256 == $sha' "$q" >/dev/null
         mv "$work/hidden-proof" "$api/proof/$first_tx"
         echo "ok   request-sample counts a 404 as not live and leaves it out of every statistic"
 
@@ -672,6 +815,20 @@ let
         grep -q '500' "$work/err"
         echo "ok   request-sample refuses a non-200, non-404 answer"
 
+        # a transfer that curl reports as failed or truncated is never an answer
+        tx6=$(printf "%064d" 0 | tr 0 6)
+        mkdir -p "$api/proof/$tx6"
+        head -c 10 /dev/zero >"$api/proof/$tx6/6"
+        printf '%s#6 addr_truncated\n' "$tx6" >"$work/outputs-truncated.txt"
+        before=$(sums)
+        if bash scripts/request-sample.sh preprod 1 "$work/outputs-truncated.txt" 2>"$work/err"; then
+          echo "FAIL request-sample counted a truncated transfer as an answer" >&2
+          exit 1
+        fi
+        grep -q 'curl exit' "$work/err"
+        test "$(sums)" = "$before"
+        echo "ok   request-sample refuses a truncated transfer, replacing nothing"
+
         # a tip that moves during the sample is reported with both points and no statistics
         stop_server
         start_server "$api" moving
@@ -687,6 +844,7 @@ let
         printf '{"processedSlot":95,"ready":false,"slotsBehind":5,"tipSlot":100}' >"$api/ready"
         bash scripts/request-sample.sh preprod 2 "$work/outputs.txt"
         jq -e '.status == "in-progress" and .processed_slot == 95 and (has("proof") | not)' "$q" >/dev/null
+        test ! -e "$raw"
         echo "ok   request-sample while syncing carries no sizes"
 
         # the source of the list is stated

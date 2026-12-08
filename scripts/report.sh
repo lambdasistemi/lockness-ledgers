@@ -15,8 +15,9 @@
 # them, or a part without a result and without a pending reason, stops the
 # generation and names the file and the field.
 set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 results=$here/docs/results
 page=$here/docs/sizing.md
 while [[ $# -gt 0 ]]; do
@@ -26,6 +27,8 @@ while [[ $# -gt 0 ]]; do
     *) echo "report: unknown argument $1" >&2; exit 2 ;;
   esac
 done
+confine --results "$results" "$here/docs/results"
+confine --page "$page" "$here/docs"
 
 networks=(preprod mainnet)
 
@@ -57,6 +60,7 @@ def bytes:
   elif . < 1073741824 then "\(. / 1048576 | f1) MiB"
   else "\(. / 1073741824 | f1) GiB" end;
 def duration: if . < 3600 then "\(. / 60 | f1) min" else "\(. / 3600 | f1) h" end;
+def span: if . < 120 then "\(.) s" else duration end;
 def num: type == "number";
 def has_hex64: type == "string" and test("^[0-9a-f]{64}$");
 
@@ -79,7 +83,9 @@ def columns: [
 
 # the text of one cell, from a measured result; null when its field is absent
 def value($id):
-  if $id == "sync" then (if (.duration_s | num) then .duration_s | duration else null end)
+  if $id == "sync" then
+    (if (.duration_s | num) and (.duration_resolution_s | num)
+     then "\(.duration_s | duration) (up to \(.duration_resolution_s | span) late)" else null end)
   elif $id == "disk" then (if (.db_bytes | num) then .db_bytes | bytes else null end)
   elif $id == "memory" then (if (.rss_kb | num) then .rss_kb * 1024 | bytes else null end)
   elif $id == "rollback" then (if (.rollback_s | num) then .rollback_s | duration else null end)
@@ -106,6 +112,9 @@ $host[0].hardware as $hw
 | ([ $res | to_entries[] | .key as $f | .value as $r
      | ($f | split("/")) as [$net, $file]
      | (if ($r.recipe | type) != "string" then "\($f): missing recipe" else empty end),
+       (if $r.network != $net then "\($f): network is \($r.network), expected \($net)" else empty end),
+       ($file | sub("-(sync|tip|requests|rollback)\\.json$"; "")) as $filepart
+         | (if $r.part != $filepart then "\($f): part is \($r.part), expected \($filepart)" else empty end),
        (if (["measured", "in-progress", "tip-moved"] | index($r.status)) == null then "\($f): status must be measured, in-progress or tip-moved" else empty end),
        (if ($r.chain_point.slot | num | not) then "\($f): missing chain_point.slot" else empty end),
        (if ($r.chain_point.block_hash | type) != "string" then "\($f): missing chain_point.block_hash"
@@ -121,11 +130,16 @@ $host[0].hardware as $hw
        (if ([parts[].id as $p | kinds[] as $k | "\($p)-\($k).json"] | index($file)) == null
         then "\($f): not the result of a part and a column kind" else empty end)
    ]) as $invalid
+| ([ $pend | to_entries[] | .key as $k | .value as $v
+     | (if ($v | type) != "string" or ($v | test("^\\s*$")) then "pending reason for \($k) is empty or not text" else empty end),
+       (if ([ $net_list[] as $n | parts[] as $p | ("\($n)/\($p.id)", (columns[] | "\($n)/\($p.id)/\(.id)")) ] | index($k)) == null
+        then "pending entry \($k) names no cell" else empty end)
+   ]) as $pending_errors
 | [ $net_list[] as $net
     | parts[] as $p
     | columns[] as $c
     | "\($net)/\($p.id)/\($c.id)" as $ck
-    | ($pend[$ck] // $pend["\($net)/\($p.id)"]) as $reason
+    | (($pend[$ck] // $pend["\($net)/\($p.id)"]) | if type == "string" then . else null end) as $reason
     | $res["\($net)/\($p.id)-\($c.kind).json"] as $r
     | {net: $net, part: $p.id, col: $c.id,
        fn: "\($net)-\($p.id)-\($c.kind)",
@@ -143,7 +157,7 @@ $host[0].hardware as $hw
               elif $reason != null then {text: "pending (\($reason | escape))"}
               else {err: "field absent and no pending reason for \($ck)"} end
           end)} ] as $cells
-| ($invalid + [$cells[] | .cell.err | select(. != null)]) as $errors
+| ($invalid + $pending_errors + [$cells[] | .cell.err | select(. != null)]) as $errors
 | if ($errors | length) > 0 then {errors: $errors}
   else
     {errors: [],

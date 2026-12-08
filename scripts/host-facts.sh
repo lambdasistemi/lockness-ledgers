@@ -10,9 +10,9 @@
 # disks through the device-mapper and software-RAID layers, so the recorded
 # model and type are those of the disks that hold the data.
 set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-results=${RESULTS_DIR:-$here/docs/results}
 volume=${DATA_VOLUME:-/srv/prod-hot}
 id=${HOST_ID:-sizing-host}
 

@@ -13,7 +13,7 @@ sync-start network port target:
 sync-summary network:
     bash scripts/sync-summary.sh {{network}}
 
-# Record disk, memory and leaf count of a network's service
+# Record disk, memory and UTxO changes of a network service at the tip
 tip-footprint network:
     bash scripts/tip-footprint.sh {{network}}
 
@@ -24,3 +24,10 @@ request-sample network n:
 # Regenerate the tables of docs/sizing.md from docs/results
 report:
     bash scripts/report.sh
+
+# Run locally what the hosted workflow runs: every check of the flake, then the report regenerated with no change
+ci:
+    nix flake check --no-build
+    for check in $(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]'); do nix build -L .#checks.x86_64-linux.$check; done
+    nix develop -c just report
+    git diff --exit-code docs/sizing.md

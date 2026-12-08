@@ -18,10 +18,15 @@ jobs:
   build-gate:
     name: Build Gate
     runs-on: nixos
+    outputs:
+      checks: ${{ steps.list.outputs.checks }}
     steps:
       - uses: actions/checkout@v6
       - name: Flake outputs are well formed
         run: nix flake check --no-build
+      - name: List the checks of the flake
+        id: list
+        run: echo "checks=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames)" >> "$GITHUB_OUTPUT"
 
   checks:
     name: Check ${{ matrix.check }}
@@ -30,13 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check:
-          - shellcheck
-          - docs
-          - report-matches-results
-          - report-fixtures
-          - launch-matches-run
-          - recipes-on-fixtures
+        check: ${{ fromJSON(needs.build-gate.outputs.checks) }}
     steps:
       - uses: actions/checkout@v6
       - name: Run the check

@@ -4,8 +4,9 @@
 # usage: sync-start.sh <network> <api-port> <binary | image:tag>
 # A target containing ':' is a container image, run in its own container named
 # lockness-sizing-utxo-<network>; anything else is a binary run directly.
-# SAMPLE_INTERVAL_S sets the seconds between samples (default 60). DRY_RUN=1 prints the launch command line (the "command=" line of run.env) and
-# starts nothing.
+# SAMPLE_INTERVAL_S sets the seconds between samples (default 60); STOP_GRACE_S the
+# seconds each stop signal is given before the next (default 30). DRY_RUN=1 prints
+# the launch command line (the "command=" line of run.env) and starts nothing.
 #
 # Writes under /srv/prod-hot/lockness-sizing/<network>/ (SIZING_ROOT overrides
 # the parent), and nowhere else:
@@ -18,25 +19,24 @@
 # The sampler signals only the process it recorded: the pid and the start time
 # in /proc/<pid>/stat must both still match.
 set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 network=${1:-}
 port=${2:-}
 target=${3:-}
 
-case $network in
-  mainnet | preprod | preview) ;;
-  *) echo "sync-start: unknown network '$network' (mainnet, preprod or preview)" >&2; exit 2 ;;
-esac
-[[ $port =~ ^[0-9]+$ ]] || { echo "sync-start: the API port must be a number" >&2; exit 2; }
-[[ -n $target ]] || { echo "sync-start: a binary or an image:tag is required" >&2; exit 2; }
+check_network "$network"
+[[ $port =~ ^[0-9]+$ ]] || die "the API port must be a number"
+[[ -n $target ]] || die "a binary or an image:tag is required"
 
-root=${SIZING_ROOT:-/srv/prod-hot/lockness-sizing}
 cardano=${CARDANO_ROOT:-/srv/prod-hot/cardano}
 base=$root/$network
 cfg=$cardano/$network/configs
 sock=$cardano/$network/ipc/node.socket
 min_free_gb=${MIN_FREE_GB:-32}
 interval=${SAMPLE_INTERVAL_S:-60}
+grace=${STOP_GRACE_S:-30}
 
 args=(--network "$network"
   --genesis-file "$cfg/shelley-genesis.json"
@@ -86,6 +86,30 @@ start_epoch=$(date -u +%s)
   echo "command=${cmd[*]}"
 } >"$base/run.env"
 
+# Stop the recorded process, and only it: each step first checks that the pid still has
+# the recorded start time. INT, then TERM, then KILL, each given $grace seconds; every
+# step and its outcome is written to run.env.
+stop_recorded() {
+  local signal waited
+  for signal in INT TERM KILL; do
+    if [[ $(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null) != "$proc_start" ]]; then
+      echo "$(date -u +%FT%TZ) STOPPED pid=$pid is gone" >>"$base/run.env"
+      return 0
+    fi
+    kill "-$signal" "$pid"
+    echo "$(date -u +%FT%TZ) STOP signal=$signal pid=$pid" >>"$base/run.env"
+    for ((waited = 0; waited < grace; waited++)); do
+      sleep 1
+      if [[ $(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null) != "$proc_start" ]]; then
+        echo "$(date -u +%FT%TZ) STOPPED pid=$pid after signal=$signal" >>"$base/run.env"
+        return 0
+      fi
+    done
+  done
+  echo "$(date -u +%FT%TZ) STOP FAILED pid=$pid still running after KILL" >>"$base/run.env"
+  return 1
+}
+
 sampler() {
   local out=$base/samples.tsv
   printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n' >"$out"
@@ -106,9 +130,7 @@ sampler() {
       "$rss" "$hwm" "$cpu" "$rb" "$wb" "$dbb" "$free" "${ready:--}" "${lbp:--}" >>"$out"
     if [[ $free -lt $min_free_gb ]]; then
       echo "$(date -u +%FT%TZ) STOP free=${free}G below ${min_free_gb}G" >>"$base/run.env"
-      if [[ $(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null) == "$proc_start" ]]; then
-        kill -INT "$pid"
-      fi
+      stop_recorded || true
       break
     fi
     sleep "$interval"
@@ -116,7 +138,7 @@ sampler() {
   echo "end_utc=$(date -u +%FT%TZ)" >>"$base/run.env"
 }
 
-setsid nohup bash -c "$(declare -f sampler); base=$base root=$root pid=$pid proc_start=$proc_start port=$port start_epoch=$start_epoch min_free_gb=$min_free_gb interval=$interval sampler" \
+setsid nohup bash -c "$(declare -f stop_recorded sampler); base=$base root=$root pid=$pid proc_start=$proc_start port=$port start_epoch=$start_epoch min_free_gb=$min_free_gb interval=$interval grace=$grace sampler" \
   >"$base/sampler.log" 2>&1 </dev/null &
 echo "sampler_pid=$!" >>"$base/run.env"
 cat "$base/run.env"

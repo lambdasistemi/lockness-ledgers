@@ -1,12 +1,12 @@
 {
   "chain_point": {
-    "block_hash": "93498279c25a2d1bab9ca7b1a59664674742c2a47a050e71f7e75cd154e8e24b",
-    "slot": 35481763
+    "block_hash": "9c750d15e6831c926a55d70f6440c22aac6ac2f5a3cfb1326c2b125da63f4b7b",
+    "slot": 54268623
   },
   "hardware": "sizing-host",
   "network": "preprod",
   "part": "address-tree",
-  "processed_slot": 35480638,
+  "processed_slot": 54267354,
   "recipe": "tip-footprint preprod",
   "status": "in-progress"
 }

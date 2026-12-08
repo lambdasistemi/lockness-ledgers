@@ -8,16 +8,21 @@
 # <results>/<network>/address-tree-sync.json.
 #
 # A run that has reached the tip (the first sample whose /ready answers
-# ready: true) yields status measured: duration up to that sample, peak resident
-# memory and CPU seconds up to it, database size at it, and the chain point of
-# that sample. The chain point is the point the sampler recorded with the
-# sample or, for samples without one, the entry of the service's block listing
-# whose slot equals the sample's processed slot; when neither exists no result
-# is written, and a later point is never substituted.
+# ready: true) yields status measured: duration up to that sample, the gap to the
+# sample before it (duration_resolution_s: the service may have been ready that
+# long before the duration says), peak resident memory and CPU seconds up to it,
+# database size at it, and the chain point of that sample. The chain point is
+# the point the sampler recorded with the sample when its slot equals the
+# sample's processed slot; otherwise it is the entry of the service's block
+# listing for that slot, and the listing is kept as address-tree-merkle-roots.json.
+# When neither exists no result is written, and a later point is never
+# substituted.
 #
 # A run that has not reached the tip yields status in-progress: processed slot,
-# rate in slots per second over the whole run, elapsed time. It never carries a
-# duration.
+# rate in slots per second over the readable samples, elapsed time. It never
+# carries a duration.
+#
+# Everything is staged first; the old files are replaced together or not at all.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -29,18 +34,18 @@ base=$root/$network
 hardware=$(hardware_id)
 api=$(api_url "$network")
 
-dest=$results/$network
-mkdir -p "$dest"
-cp "$base/run.env" "$dest/address-tree-run.env"
-cp "$base/samples.tsv" "$dest/address-tree-samples.tsv"
-samples=$dest/address-tree-samples.tsv
-run_env=$dest/address-tree-run.env
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cp "$base/run.env" "$stage/address-tree-run.env"
+cp "$base/samples.tsv" "$stage/address-tree-samples.tsv"
+samples=$stage/address-tree-samples.tsv
+run_env=$stage/address-tree-run.env
 
 header=$(head -n 1 "$samples")
 case $header in
   $'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready' | \
     $'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point') ;;
-  *) die "$samples has an unexpected header" ;;
+  *) die "$base/samples.tsv has an unexpected header" ;;
 esac
 
 # one JSON array of the samples; an unreadable field ("-") becomes null
@@ -49,7 +54,7 @@ rows=$(jq -Rs '
   split("\n")[1:] | map(select(length > 0) | split("\t")) | map({
     utc: .[0], elapsed_s: (.[1] | n), hwm_kb: (.[3] | n), cpu_ticks: (.[4] | n), db_bytes: (.[7] | n),
     ready: (try (.[9] | fromjson) catch null), last_block_point: (.[10] // "-")})' "$samples")
-[[ $(jq length <<<"$rows") -gt 0 ]] || die "$samples holds no sample"
+[[ $(jq length <<<"$rows") -gt 0 ]] || die "$base/samples.tsv holds no sample"
 
 start_utc=$(sed -n 's/^start_utc=//p' "$run_env")
 service=$(jq -n --arg line "$(grep -E '^(image|binary)=' "$run_env" | head -n 1)" '
@@ -58,30 +63,42 @@ service=$(jq -n --arg line "$(grep -E '^(image|binary)=' "$run_env" | head -n 1)
   else {binary: ($line | sub("^binary="; ""))} end')
 
 ready_index=$(jq 'map(.ready.ready == true) | index(true)' <<<"$rows")
+files=(address-tree-run.env address-tree-samples.tsv address-tree-sync.json)
+listing_used=0
 
 if [[ $ready_index != null ]]; then
   ready_row=$(jq --argjson i "$ready_index" '.[$i]' <<<"$rows")
   slot=$(jq -e '.ready.processedSlot | numbers' <<<"$ready_row") || die "the first ready sample carries no processed slot"
-  point=$(jq -ce '.last_block_point | capture("^(?<block_hash>[0-9a-f]{64})@(?<slot>[0-9]+)$") | .slot |= tonumber' <<<"$ready_row" 2>/dev/null || true)
+  # the sampler's own point, when it is the point of the slot the sample reports
+  point=$(jq -ce --argjson s "$slot" '
+    .last_block_point | capture("^(?<block_hash>[0-9a-f]{64})@(?<slot>[0-9]+)$") | .slot |= tonumber | select(.slot == $s)' \
+    <<<"$ready_row" 2>/dev/null || true)
+  point_source=sample
   if [[ -z $point ]]; then
-    point=$(api_json "$api/merkle-roots" 2>/dev/null |
-      jq -ce --argjson s "$slot" 'map(select(.slotNo == $s)) | first | {slot: .slotNo, block_hash: .blockHash} | select(.block_hash != null)' || true)
+    point_source=block-listing
+    if curl -sf -m 60 -o "$stage/address-tree-merkle-roots.json" "$api/merkle-roots" 2>/dev/null; then
+      point=$(jq -ce --argjson s "$slot" 'map(select(.slotNo == $s)) | first | {slot: .slotNo, block_hash: .blockHash} | select(.block_hash != null)' \
+        "$stage/address-tree-merkle-roots.json" || true)
+    fi
+    listing_used=1
+    files+=(address-tree-merkle-roots.json)
   fi
   [[ -n $point ]] ||
-    die "chain point at readiness unavailable: the first ready sample (slot $slot) records no block hash and the service no longer lists that slot"
+    die "chain point at readiness unavailable: the first ready sample (slot $slot) records no block hash for that slot and the service no longer lists it"
   result=$(jq -n \
-    --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" \
+    --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" --arg source "$point_source" \
     --argjson rows "$rows" --argjson i "$ready_index" --argjson point "$point" --argjson service "$service" '
     ($rows[$i]) as $r
     | ($rows[: $i + 1] | map(.hwm_kb | numbers)) as $hwm
+    | (if $i > 0 then $rows[$i - 1].elapsed_s else 0 end) as $before
     | {recipe: "sync-summary \($network)", network: $network, part: "address-tree", status: "measured",
-       chain_point: $point, hardware: $hardware, service: $service, started_utc: $start,
-       ready_utc: $r.utc, duration_s: $r.elapsed_s,
-       duration_lower_s: (if $i > 0 then $rows[$i - 1].elapsed_s else 0 end),
+       chain_point: $point, chain_point_source: $source, hardware: $hardware, service: $service, started_utc: $start,
+       ready_utc: $r.utc, duration_s: $r.elapsed_s, duration_resolution_s: ($r.elapsed_s - $before),
        ready_processed_slot: $r.ready.processedSlot}
       + (if ($hwm | length) > 0 then {peak_rss_kb: ($hwm | max)} else {} end)
       + (if ($r.cpu_ticks | type) == "number" then {cpu_seconds: ($r.cpu_ticks / 100)} else {} end)
       + (if ($r.db_bytes | type) == "number" then {db_bytes: $r.db_bytes} else {} end)')
+  jq -e '.chain_point.slot == .ready_processed_slot' <<<"$result" >/dev/null || die "the chain point is not the point of the first ready sample"
 else
   point=$(service_point "$api")
   result=$(jq -n \
@@ -99,4 +116,7 @@ else
   jq -e '.processed_slot | numbers' <<<"$result" >/dev/null || die "no sample of $base carries a processed slot yet"
 fi
 
-write_result "$network" address-tree-sync.json "$result"
+jq -S . <<<"$result" >"$stage/address-tree-sync.json"
+publish "$network" "$stage" "${files[@]}"
+# a block listing kept by an earlier summary no longer belongs to this result
+[[ $listing_used == 1 ]] || rm -f "$results/$network/address-tree-merkle-roots.json"
