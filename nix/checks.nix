@@ -114,6 +114,13 @@ let
         fi
         test -s docs/results/host.json
         test -s docs/results/pending.json
+        # hardware-recorded-once: one machine, every fact present
+        jq -e '.hardware | (.id | type == "string" and length > 0)
+          and (.cpu_model | type == "string" and length > 0)
+          and (.logical_cpus | type == "number" and . > 0)
+          and (.ram_bytes | type == "number" and . > 0)
+          and (.data_volume.type | IN("nvme", "ssd", "hdd"))
+          and (.data_volume.model | type == "string" and length > 0)' docs/results/host.json >/dev/null
 
         # reproducible-by-recipe: every result names the recipe that produced it,
         # and that recipe exists in the justfile.
