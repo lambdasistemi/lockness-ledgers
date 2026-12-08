@@ -1,0 +1,6 @@
+dist-newstyle/
+result
+result-*
+.direnv/
+# LLM investigation notes (local only)
+.llm/
