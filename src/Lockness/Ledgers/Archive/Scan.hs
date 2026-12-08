@@ -73,14 +73,17 @@ import Data.Word (Word32, Word64)
 import Database.KV.Cursor (Entry (..), lastEntry, prevEntry)
 import Database.KV.Transaction
     ( RunTransaction (..)
+    , delete
     , insert
     , iterating
+    , query
     )
 import Lockness.Ledgers.Archive.Columns
     ( ArchiveTx
     , AssetTxKey (..)
     , BlockRow (..)
     , Cols (..)
+    , FilteredTx (..)
     , Inverse (..)
     , TxLocation (..)
     , withArchive
@@ -185,12 +188,14 @@ applyBlockFacts filters facts = void . followBlockFacts filters facts
 
 applyTx
     :: ArchiveFilters -> BlockPoint -> TxFact -> ArchiveTx cf op Inverse
-applyTx _ (BlockPoint slot hash) tx = do
+applyTx filters (BlockPoint slot hash) tx = do
     let txId = tfId tx
         consumed = consumedInputs tx
+        created = createdOutputs tx
+        moved = Set.toList (assetsMoved tx)
         assetKeys =
             [ AssetTxKey (aiPolicy a) (aiName a) slot txId
-            | a <- Set.toList (assetsMoved tx)
+            | a <- moved
             ]
     insert
         TxIndexCol
@@ -198,11 +203,39 @@ applyTx _ (BlockPoint slot hash) tx = do
         (TxLocation slot hash (tfPosition tx) (tfValid tx))
     forM_ consumed $ \ref -> insert SpentByCol ref txId
     forM_ assetKeys $ \key -> insert AssetTxsCol key ()
+    spentLive <-
+        if Set.null (afAddresses filters)
+            then pure []
+            else
+                concat
+                    <$> forM
+                        consumed
+                        ( \ref ->
+                            maybe [] (\address -> [(ref, address)])
+                                <$> query LiveCol ref
+                        )
+    forM_ spentLive $ \(ref, _) -> delete LiveCol ref
+    let liveCreated =
+            [ (ofRef out, ofAddress out)
+            | out <- created
+            , ofAddress out `Set.member` afAddresses filters
+            ]
+    forM_ liveCreated $ uncurry (insert LiveCol)
+    let keep =
+            any ((`Set.member` afPolicies filters) . aiPolicy) moved
+                || not (null liveCreated)
+                || not (null spentLive)
+    when keep $
+        insert FilteredCol txId (FilteredTx (tfValid tx) (tfBytes tx))
     pure
-        mempty
+        Inverse
             { invTxIndex = [txId]
+            , invBlocks = []
             , invSpentBy = consumed
             , invAssetTxs = assetKeys
+            , invFiltered = [txId | keep]
+            , invLiveCreated = fst <$> liveCreated
+            , invLiveSpent = spentLive
             }
 
 {- | Undo one block: remove what it added and restore what it
