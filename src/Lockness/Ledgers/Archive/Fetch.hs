@@ -25,11 +25,13 @@ module Lockness.Ledgers.Archive.Fetch
     , fetchTransaction
     ) where
 
+import Control.Exception (evaluate)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Word (Word64)
 import Database.KV.Cursor (Entry (..), nextEntry, seekKey)
 import Database.KV.Transaction (RunTransaction (..), iterating, query)
+import GHC.Clock (getMonotonicTime)
 import Lockness.Ledgers.Archive.Columns
     ( ArchiveTx
     , AssetTxKey (..)
@@ -38,12 +40,14 @@ import Lockness.Ledgers.Archive.Columns
     , TxLocation (..)
     , withArchive
     )
+import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
 import Lockness.Ledgers.Archive.Node
     ( NodeConnection (..)
     , NodeRefusal
     )
 import Lockness.Ledgers.Archive.Types
-    ( BlockPoint (..)
+    ( BlockFacts (..)
+    , BlockPoint (..)
     , OutputRef
     , TxFact (..)
     , TxId (..)
@@ -127,4 +131,46 @@ fetchTransaction
     -> NodeConnection
     -> TxId
     -> IO (Either FetchRefusal FetchedTx)
-fetchTransaction _ _ txId = pure (Left (UnknownTransaction txId))
+fetchTransaction reader node txId = do
+    t0 <- getMonotonicTime
+    location <- readTxLocation reader txId
+    case location of
+        Nothing -> pure (Left (UnknownTransaction txId))
+        Just loc -> do
+            row <- readBlockRow reader (tlSlot loc)
+            t1 <- getMonotonicTime
+            case row of
+                Nothing -> pure (Left (IndexInconsistent txId))
+                Just r -> do
+                    let expected = BlockPoint (tlSlot loc) (tlBlockHash loc)
+                    served <- readBlockAfter node (brPredecessor r)
+                    t2 <- getMonotonicTime
+                    case served of
+                        Left refusal -> pure (Left (BlockNotServed expected refusal))
+                        Right block -> do
+                            let facts = extractBlockFacts block
+                                got = bfPoint facts
+                            _ <- evaluate (length (bfTxs facts))
+                            t3 <- getMonotonicTime
+                            pure $
+                                if got /= expected
+                                    then Left (WrongBlock expected got)
+                                    else case drop (fromIntegral (tlPosition loc)) (bfTxs facts) of
+                                        tx : _
+                                            | tfId tx == txId && tfValid tx /= tlValid loc ->
+                                                Left (ValidityDiffers txId)
+                                            | tfId tx == txId ->
+                                                Right
+                                                    FetchedTx
+                                                        { ftxId = txId
+                                                        , ftxBytes = tfBytes tx
+                                                        , ftxValid = tfValid tx
+                                                        , ftxLocation = loc
+                                                        , ftxFact = tx
+                                                        , ftxTimings =
+                                                            FetchTimings
+                                                                (t1 - t0)
+                                                                (t2 - t1)
+                                                                (t3 - t2)
+                                                        }
+                                        _ -> Left (NotInBlock txId)
