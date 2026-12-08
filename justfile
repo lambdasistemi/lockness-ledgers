@@ -41,3 +41,7 @@ ci:
     done
     nix develop -c just report
     git diff --exit-code docs/sizing.md
+
+# Fetch the real blocks the tests read (needs the node socket of each network)
+fetch-fixtures:
+    bash scripts/fetch-fixtures.sh

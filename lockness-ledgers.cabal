@@ -36,18 +36,28 @@ library
   default-language: GHC2021
   exposed-modules:
     Lockness.Ledgers.Archive.Columns
+    Lockness.Ledgers.Archive.Node
     Lockness.Ledgers.Archive.Types
 
   build-depends:
     , base >=4 && <5
+    , base16-bytestring
     , binary
     , bytestring
+    , cardano-ledger-byron
+    , cardano-node-clients
+    , cborg
     , chain-follower
     , containers
+    , contra-tracer
     , data-default-class
     , dependent-map
     , dependent-sum
     , lens
+    , ouroboros-consensus
+    , ouroboros-consensus:cardano
+    , ouroboros-consensus:protocol
+    , ouroboros-network:api
     , rocksdb-haskell-jprupp
     , rocksdb-kv-transactions
     , rocksdb-kv-transactions:kv-transactions
@@ -60,7 +70,11 @@ executable archive-scan
   ghc-options:      -threaded -rtsopts -with-rtsopts=-N
   build-depends:
     , base >=4 && <5
+    , base16-bytestring
+    , bytestring
+    , filepath
     , lockness-ledgers
+    , optparse-applicative
 
 test-suite archive-tests
   import:           warnings

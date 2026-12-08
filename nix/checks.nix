@@ -1097,7 +1097,7 @@ in
   # The library and the executable build from the pinned project, and the executable starts.
   archive-build = pkgs.runCommand "archive-build" { } ''
     test -e ${components.library}
-    ${components.exes.archive-scan}/bin/archive-scan >/dev/null
+    ${components.exes.archive-scan}/bin/archive-scan --help >/dev/null
     touch $out
   '';
 
