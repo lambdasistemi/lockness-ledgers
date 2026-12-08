@@ -119,6 +119,7 @@ test-suite archive-tests
     Test.LineageSpec
     Test.Fixtures
     Test.Independent
+    Test.Mutate
     Test.ScanSpec
     Test.StreamSpec
 

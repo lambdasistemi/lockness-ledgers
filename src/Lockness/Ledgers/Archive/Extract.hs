@@ -16,6 +16,7 @@ module Lockness.Ledgers.Archive.Extract
     ( extractBlockFacts
     ) where
 
+import Cardano.Chain.Block (ABlockOrBoundary (..), blockAnnotation)
 import Cardano.Chain.UTxO qualified as ByronUTxO
 import Cardano.Crypto.Hash.Class (hashToBytes)
 import Cardano.Crypto.Hashing (abstractHashToBytes)
@@ -104,6 +105,8 @@ import Lockness.Ledgers.Archive.Types
 import Lockness.Ledgers.Archive.Types qualified as Types
 import Ouroboros.Consensus.Block.Abstract (blockToIsEBB)
 import Ouroboros.Consensus.Block.EBB (IsEBB (..))
+import Ouroboros.Consensus.Byron.Ledger (ByronBlock (..))
+import Ouroboros.Consensus.Cardano.Block qualified as C
 import Ouroboros.Consensus.Cardano.Node ()
 import Ouroboros.Consensus.Protocol.Praos.Header ()
 import Ouroboros.Consensus.Shelley.Ledger.NetworkProtocolVersion ()
@@ -117,11 +120,57 @@ extractBlockFacts block =
         , bfIsBoundary = case blockToIsEBB block of
             IsEBB -> True
             IsNotEBB -> False
-        , bfTxs =
-            applyEraFun
-                (txFacts . getEraTransactions)
-                (fromConsensusBlock block)
+        , bfTxs = carriedAsWritten block facts
         }
+  where
+    facts =
+        applyEraFun
+            (txFacts . getEraTransactions)
+            (fromConsensusBlock block)
+
+{- | A Byron transaction is read from the ledger without the bytes it was
+written with, and re-encoded it can come out shorter. Its bytes are cut
+from the block as the node sent it. The later eras keep, for every part
+of a transaction, the bytes it was decoded from.
+-}
+carriedAsWritten :: Block -> [TxFact] -> [TxFact]
+carriedAsWritten block facts = case block of
+    C.BlockByron byron ->
+        zipWith
+            (\fact bytes -> fact{tfBytes = bytes})
+            facts
+            (byronTransactions byron)
+    _ -> facts
+
+-- | The transaction wrappers of a Byron block, as the block holds them.
+byronTransactions :: ByronBlock -> [BS.ByteString]
+byronTransactions byron = case byronBlockRaw byron of
+    ABOBBoundary _ -> []
+    ABOBBlock blk ->
+        let bytes = blockAnnotation blk
+         in either (const []) snd $
+                deserialiseFromBytes (wrappers bytes) (BL.fromStrict bytes)
+
+wrappers :: BS.ByteString -> Decoder s [BS.ByteString]
+wrappers bytes = do
+    _ <- decodeListLenOrIndef
+    _ <- decodeTerm
+    _ <- decodeListLenOrIndef
+    count <- decodeListLenOrIndef
+    case count of
+        Just n -> replicateM n slice
+        Nothing -> untilBreak
+  where
+    slice = do
+        ((), start, end) <- decodeWithByteSpan (void decodeTerm)
+        pure
+            ( BS.take
+                (fromIntegral (end - start))
+                (BS.drop (fromIntegral start) bytes)
+            )
+    untilBreak = do
+        done <- decodeBreakOr
+        if done then pure [] else (:) <$> slice <*> untilBreak
 
 -- | The transactions of a block, numbered in block order.
 txFacts :: forall era. (IsEra era) => [Tx era] -> [TxFact]

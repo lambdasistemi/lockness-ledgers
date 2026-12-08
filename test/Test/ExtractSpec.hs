@@ -10,10 +10,12 @@ import Data.List (sort)
 import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
+import Lockness.Ledgers.Archive.Node (decodeBlock)
 import Lockness.Ledgers.Archive.Types
 import Test.Fixtures
 import Test.Hspec
 import Test.Independent
+import Test.Mutate
 
 spec :: Spec
 spec = describe "block extraction" $ do
@@ -64,6 +66,25 @@ spec = describe "block extraction" $ do
                 Set.fromList [(aiPolicy a, aiName a) | a <- tfMint got]
                     `shouldBe` Set.fromList [(p, n) | (p, n, _) <- etMint want]
                 tfBytes got `shouldBe` etBytes want
+    forM_
+        [ ("byron-three-tx-mainnet", widenedByron)
+        , ("conway-reference-inputs", widenedShelleyFamily)
+        ]
+        $ \(name, widen) ->
+            it
+                ( "keeps the bytes the block carries when a length is not written the shortest way, in "
+                    <> name
+                )
+                $ do
+                    fx <- fixture name
+                    let widened = widen (fxWire fx)
+                    block <- either fail pure (decodeBlock byronEpochSlotsOf widened)
+                    let facts = extractBlockFacts block
+                        want = exTxs (expectedFromWire widened)
+                        canonical = exTxs (expectedFromWire (fxWire fx))
+                    map (unTxId . tfId) (bfTxs facts) `shouldBe` map etId want
+                    map tfBytes (bfTxs facts) `shouldBe` map etBytes want
+                    map tfBytes (bfTxs facts) `shouldNotBe` map etBytes canonical
   where
     refPair (OutputRef tx ix) = (unTxId tx, fromIntegral ix)
     outputPair o =
