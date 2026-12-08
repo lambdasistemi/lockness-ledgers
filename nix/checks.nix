@@ -1,4 +1,4 @@
-{ pkgs, site, src }:
+{ pkgs, site, src, components, lintPkgs, haskellChecks }:
 let
   # A static HTTP server standing in for the sync service of the fixtures; in
   # "moving" mode every /metrics answer reports a later block.
@@ -1075,4 +1075,51 @@ let
 
   apps = builtins.mapAttrs mkApp scripts;
 in
-(builtins.mapAttrs mkCheck scripts) // { inherit apps; }
+let
+  haskellSources = "app src test";
+
+  lintCheck = name: tools: command:
+    pkgs.runCommand name { nativeBuildInputs = tools; } ''
+      set -euo pipefail
+      export HOME=$TMPDIR
+      cp -r ${src} source
+      cd source
+      files=$(find ${haskellSources} -name '*.hs' | sort)
+      test -n "$files"
+      ${command}
+      touch $out
+    '';
+in
+(builtins.mapAttrs mkCheck scripts)
+// {
+  inherit apps;
+
+  # The library and the executable build from the pinned project, and the executable starts.
+  archive-build = pkgs.runCommand "archive-build" { } ''
+    test -e ${components.library}
+    ${components.exes.archive-scan}/bin/archive-scan >/dev/null
+    touch $out
+  '';
+
+  # The tests run inside the derivation: its log is the evidence.
+  archive-tests = haskellChecks.archive-tests;
+
+  cabal-check = pkgs.runCommand "cabal-check" { nativeBuildInputs = [ lintPkgs.cabal-install ]; } ''
+    set -euo pipefail
+    export HOME=$TMPDIR
+    cp -r ${src} source
+    cd source
+    cabal check
+    touch $out
+  '';
+
+  fourmolu = lintCheck "fourmolu" [ lintPkgs.haskellPackages.fourmolu ] ''
+    # shellcheck disable=SC2086
+    fourmolu --mode check $files
+  '';
+
+  hlint = lintCheck "hlint" [ lintPkgs.haskellPackages.hlint ] ''
+    # shellcheck disable=SC2086
+    hlint $files
+  '';
+}

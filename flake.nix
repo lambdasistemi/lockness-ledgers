@@ -1,9 +1,46 @@
 {
   description = "Sizing of the version-one Lockness ledger provider";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/117cc7f94e8072499b0a7aa4c52084fa4e11cc9b";
+  nixConfig = {
+    extra-substituters = [ "https://cache.iog.io" ];
+    extra-trusted-public-keys =
+      [ "hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=" ];
+  };
 
-  outputs = { self, nixpkgs }:
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/117cc7f94e8072499b0a7aa4c52084fa4e11cc9b";
+
+    # The Haskell toolchain, at the revisions the chain-following engine builds with.
+    haskellNix = {
+      url = "github:input-output-hk/haskell.nix/8b447d7f57d62fab9249f79bb916bc891e29b9d0";
+      inputs.hackage.follows = "hackageNix";
+    };
+    hackageNix = {
+      url = "github:input-output-hk/hackage.nix/b6b4aa4bd699f743238da45c7f43da5a26a822f7";
+      flake = false;
+    };
+    haskellNixpkgs.follows = "haskellNix/nixpkgs-unstable";
+    iohkNix = {
+      url = "github:input-output-hk/iohk-nix/f444d972c301ddd9f23eac4325ffcc8b5766eee9";
+      inputs.nixpkgs.follows = "haskellNixpkgs";
+    };
+    CHaP = {
+      url = "github:intersectmbo/cardano-haskell-packages/e8a483522ee73c8c9493ea6055553e5c2532e66b";
+      flake = false;
+    };
+    lintNixpkgs.url = "github:NixOS/nixpkgs/647e5c14cbd5067f44ac86b74f014962df460840";
+  };
+
+  outputs =
+    { self
+    , nixpkgs
+    , haskellNix
+    , haskellNixpkgs
+    , iohkNix
+    , CHaP
+    , lintNixpkgs
+    , ...
+    }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
@@ -36,15 +73,81 @@
         mkdocs build --strict --site-dir $out
       '';
 
+      haskellPkgs = import haskellNixpkgs {
+        inherit system;
+        overlays = [
+          iohkNix.overlays.crypto
+          haskellNix.overlay
+          iohkNix.overlays.haskell-nix-crypto
+          iohkNix.overlays.cardano-lib
+        ];
+      };
+      lintPkgs = import lintNixpkgs { inherit system; };
+
+      # The native libraries of the Cardano packages, as the engine links them.
+      nativeLibraries = { lib, pkgs, ... }: {
+        packages.cardano-crypto-praos.components.library.pkgconfig =
+          lib.mkForce [ [ pkgs.libsodium-vrf ] ];
+        packages.cardano-crypto-class.components.library.pkgconfig =
+          lib.mkForce [ [ pkgs.libsodium-vrf pkgs.secp256k1 pkgs.libblst ] ];
+        packages.cardano-lmdb.components.library.pkgconfig =
+          lib.mkForce [ [ pkgs.lmdb ] ];
+        packages.cardano-ledger-binary.components.library.doHaddock = lib.mkForce false;
+        packages.plutus-core.components.library.doHaddock = lib.mkForce false;
+        packages.plutus-ledger-api.components.library.doHaddock = lib.mkForce false;
+        packages.plutus-tx.components.library.doHaddock = lib.mkForce false;
+        packages.blockio-uring.components.library.pkgconfig =
+          lib.mkForce [ [ pkgs.liburing ] ];
+      };
+
+      project = haskellPkgs.haskell-nix.cabalProject' {
+        name = "lockness-ledgers";
+        src = ./.;
+        compiler-nix-name = "ghc9123";
+        shell = {
+          withHoogle = false;
+          tools.cabal = { index-state = "2026-03-26T20:21:33Z"; };
+          buildInputs = [
+            lintPkgs.haskellPackages.cabal-fmt
+            lintPkgs.haskellPackages.fourmolu
+            lintPkgs.haskellPackages.hlint
+            haskellPkgs.lmdb
+            haskellPkgs.liburing
+            pkgs.just
+            pkgs.jq
+            pkgs.curl
+            pkgs.coreutils
+            pkgs.gawk
+            pkgs.git
+            pkgs.shellcheck
+            pkgs.gnuplot
+            docsPython
+          ];
+        };
+        modules = [ nativeLibraries ];
+        inputMap = {
+          "https://chap.intersectmbo.org/" = CHaP;
+        };
+      };
+      # The checks build with warnings as errors; the dev shell does not.
+      strictProject = project.appendModule {
+        modules = [{ packages.lockness-ledgers.ghcOptions = [ "-Werror" ]; }];
+      };
+      components = strictProject.hsPkgs.lockness-ledgers.components;
+
       checks = import ./nix/checks.nix {
-        inherit pkgs site;
+        inherit pkgs site components lintPkgs;
+        haskellChecks = strictProject.hsPkgs.lockness-ledgers.checks;
         src = self;
       };
     in
     {
       checks.${system} = builtins.removeAttrs checks [ "apps" ];
 
-      packages.${system}.site = site;
+      packages.${system} = {
+        inherit site;
+        archive-scan = components.exes.archive-scan;
+      };
 
       apps.${system} = builtins.mapAttrs
         (_: app: {
@@ -53,18 +156,6 @@
         })
         checks.apps;
 
-      devShells.${system}.default = pkgs.mkShell {
-        packages = [
-          pkgs.just
-          pkgs.jq
-          pkgs.curl
-          pkgs.coreutils
-          pkgs.gawk
-          pkgs.git
-          pkgs.shellcheck
-          pkgs.gnuplot
-          docsPython
-        ];
-      };
+      devShells.${system}.default = project.shell;
     };
 }

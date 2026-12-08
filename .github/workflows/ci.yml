@@ -26,7 +26,13 @@ jobs:
         run: nix flake check --no-build
       - name: List the checks of the flake
         id: list
-        run: echo "checks=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames)" >> "$GITHUB_OUTPUT"
+        run: |
+          checks=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames)
+          if [ -z "$checks" ] || [ "$checks" = "[]" ]; then
+            echo "the flake lists no checks" >&2
+            exit 1
+          fi
+          echo "checks=$checks" >> "$GITHUB_OUTPUT"
 
   checks:
     name: Check ${{ matrix.check }}
@@ -50,10 +56,19 @@ jobs:
       - name: Regenerate the report and require no change
         run: nix develop -c just report && git diff --exit-code docs/sizing.md
 
+  dev-shell-build:
+    name: Dev shell compiles the package and its tests
+    needs: build-gate
+    runs-on: nixos
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build with cabal
+        run: nix develop -c cabal build all --enable-tests -O0
+
   site:
     name: Site
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [checks, dev-shell]
+    needs: [checks, dev-shell, dev-shell-build]
     runs-on: nixos
     steps:
       - uses: actions/checkout@v6
