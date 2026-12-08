@@ -207,6 +207,7 @@ summaryJson network summary =
         , "finished_utc" .= (ssFinished summary :: UTCTime)
         , "seconds" .= ssSeconds summary
         , "reached_tip" .= ssReachedTip summary
+        , "live_outputs" .= ssLiveOutputs summary
         ]
 
 pointJson :: BlockPoint -> Aeson.Value

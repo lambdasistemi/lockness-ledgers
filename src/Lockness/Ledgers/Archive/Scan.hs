@@ -94,10 +94,12 @@ import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
 import Lockness.Ledgers.Archive.Stream
     ( Streams
     , appendBlock
+    , changeStreamPath
     , clearStreams
     , closeStreams
     , cutAfter
     , cutStreams
+    , liveOutputList
     , openStreams
     )
 import Lockness.Ledgers.Archive.Types
@@ -107,6 +109,8 @@ import Ouroboros.Consensus.HardFork.Combinator.AcrossEras
 import Ouroboros.Network.Block qualified as Network
 import Ouroboros.Network.Magic (NetworkMagic (..))
 import Ouroboros.Network.Point qualified as Network.Point
+import System.Directory (doesFileExist)
+import System.FilePath ((</>))
 import System.Process (readProcess)
 
 -- | Where a scan of an empty database begins.
@@ -150,6 +154,8 @@ data ScanSummary = ScanSummary
     , ssFinished :: UTCTime
     , ssSeconds :: Double
     , ssReachedTip :: Bool
+    , ssLiveOutputs :: Maybe Int
+    -- ^ How many outputs the list of live outputs holds.
     }
     deriving stock (Show)
 
@@ -428,6 +434,16 @@ runScan cfg = do
     finished <- getCurrentTime
     Counters blocks txs outs first final <- readIORef counters
     reachedTip <- readIORef reached
+    let streamPath = changeStreamPath (scOutputDir cfg)
+    present <- doesFileExist streamPath
+    live <-
+        if present
+            then
+                Just
+                    <$> liveOutputList
+                        streamPath
+                        (scOutputDir cfg </> "outputs-sample.txt")
+            else pure Nothing
     pure
         ScanSummary
             { ssBlocks = blocks
@@ -439,6 +455,7 @@ runScan cfg = do
             , ssFinished = finished
             , ssSeconds = realToFrac (diffUTCTime finished started)
             , ssReachedTip = reachedTip
+            , ssLiveOutputs = live
             }
 
 -- | What the callbacks of one chain-sync session share.
