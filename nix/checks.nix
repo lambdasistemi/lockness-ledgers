@@ -1,4 +1,4 @@
-{ pkgs, site, src, components, lintPkgs, haskellChecks }:
+{ pkgs, site, src, components, lintPkgs, haskellChecks, devnetGenesis, cardanoNode }:
 let
   # A static HTTP server standing in for the sync service of the fixtures; in
   # "moving" mode every /metrics answer reports a later block.
@@ -71,7 +71,7 @@ let
 
     # The strict build is the `site` package this check depends on.
     docs = {
-      runtimeInputs = [ pkgs.coreutils pkgs.gnugrep ];
+      runtimeInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.gawk ];
       text = ''
         site=${site}
         test -s "$site/sizing/index.html"
@@ -79,7 +79,32 @@ let
           echo "docs: the sizing page is not reachable from the front page navigation" >&2
           exit 1
         fi
-        echo "docs: site built strictly, sizing page present and linked"
+
+        # The devnet page is reachable from the navigation and names the
+        # revision of the devnet harness that cabal.project pins.
+        if [ ! -s "$site/devnet/index.html" ]; then
+          echo "docs: the devnet page is missing from the site" >&2
+          exit 1
+        fi
+        # the navigation items the build renders from the nav of mkdocs.yml, not any link in the body
+        if ! grep -q 'class="terminal-mkdocs-side-nav-item" href="devnet/"' "$site/index.html"; then
+          echo "docs: the devnet page is not in the navigation of the front page" >&2
+          exit 1
+        fi
+        revision=$(awk '
+          /^source-repository-package/ { block = 0 }
+          /location:.*cardano-node-clients/ { block = 1 }
+          block && $1 == "tag:" { print $2; exit }
+        ' cabal.project)
+        if ! [[ $revision =~ ^[0-9a-f]{40}$ ]]; then
+          echo "docs: cabal.project pins no cardano-node-clients revision" >&2
+          exit 1
+        fi
+        if ! grep -q "$revision" "$site/devnet/index.html"; then
+          echo "docs: the devnet page does not name the harness revision $revision" >&2
+          exit 1
+        fi
+        echo "docs: site built strictly, sizing and devnet pages present and linked, harness revision $revision named"
       '';
     };
 
@@ -1917,10 +1942,21 @@ let
       touch $out
     '';
 
-  apps = builtins.mapAttrs mkApp scripts;
+  # The devnet test starts a node and runs for about a minute: it is an app run by its own
+  # job, not a check that a store hit could skip.
+  apps = builtins.mapAttrs mkApp scripts
+    // {
+      devnet = mkApp "devnet" {
+        runtimeInputs = [ cardanoNode components.tests.devnet-tests ];
+        text = ''
+          export E2E_GENESIS_DIR=${devnetGenesis}
+          devnet-tests
+        '';
+      };
+    };
 in
 let
-  haskellSources = "app src test";
+  haskellSources = "app src test test-devnet";
 
   lintCheck = name: tools: command:
     pkgs.runCommand name { nativeBuildInputs = tools; } ''

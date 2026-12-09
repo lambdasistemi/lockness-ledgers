@@ -43,8 +43,10 @@ library
     Lockness.Services.Archive.Scan
     Lockness.Services.Archive.Stream
     Lockness.Services.Archive.Types
+    Lockness.Services.Provider.Follower
 
   build-depends:
+    , async
     , base >=4 && <5
     , base16-bytestring
     , binary
@@ -136,3 +138,22 @@ test-suite archive-tests
     , hspec
     , lockness-services
     , rocksdb-kv-transactions:kv-transactions
+
+test-suite devnet-tests
+  import:           warnings
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test-devnet
+  main-is:          Main.hs
+  default-language: GHC2021
+  ghc-options:      -threaded
+  build-depends:
+    , async
+    , base >=4 && <5
+    , bytestring
+    , cardano-ledger-byron
+    , cardano-node-clients
+    , cardano-node-clients:devnet
+    , hspec
+    , lockness-services
+    , ouroboros-consensus
+    , ouroboros-network:api

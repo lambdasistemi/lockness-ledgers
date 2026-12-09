@@ -9,6 +9,7 @@ nav:
   - Home: index.md
   - Sizing report: sizing.md
   - Archive and lineage scanner: archive-scanner.md
+  - Devnet test: devnet.md
 plugins:
   - search
 markdown_extensions:

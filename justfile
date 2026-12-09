@@ -25,7 +25,7 @@ request-sample network n *list:
 report:
     bash scripts/report.sh
 
-# Run locally what the hosted workflow runs: every check of the flake, then the report regenerated with no change
+# Run locally what the hosted workflow runs: every check of the flake, the report regenerated with no change, then the devnet test
 ci:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -41,6 +41,7 @@ ci:
     done
     nix develop -c just report
     git diff --exit-code docs/sizing.md
+    nix run --quiet .#devnet
 
 # Fetch the real blocks the tests read (needs the node socket of each network)
 fetch-fixtures:
@@ -69,3 +70,7 @@ lineage-sample network policy:
 # Which configurations fit on the measuring host and on the machines of a sizes file
 fits network sizes:
     bash scripts/fits.sh {{network}} {{sizes}}
+
+# Tool, not a guarantee: run the devnet test as the hosted job does, starting a node and following it to its tip
+devnet:
+    nix run --quiet .#devnet
