@@ -1,12 +1,12 @@
 {
   "answered": 39,
   "chain_point": {
-    "block_hash": "f0ad8b32b3f90f6cf018f182b2820d0dfe1b993d669cd6c8979047f21a76499e",
-    "slot": 141117995
+    "block_hash": "d09e1329bac92bd3efa847eb9b089f71a3da3c46152d0c1da7da5cf1447b9933",
+    "slot": 141119075
   },
   "chain_point_after": {
-    "block_hash": "f0ad8b32b3f90f6cf018f182b2820d0dfe1b993d669cd6c8979047f21a76499e",
-    "slot": 141117995
+    "block_hash": "d09e1329bac92bd3efa847eb9b089f71a3da3c46152d0c1da7da5cf1447b9933",
+    "slot": 141119075
   },
   "drawn": [
     "8be30b0ac39dc2e1c4febfd65c78f8451ca6d1b582c90a493d0df613b0de58f6#1",
@@ -51,6 +51,8 @@
     "fb5089ff523a1055bd9275ee78e07ae59ee252e69e08b0affdd6b699bd51fc11#1"
   ],
   "hardware": "sizing-host",
+  "list_lines": 99666,
+  "list_path": "/srv/prod-hot/lockness-sizing/preprod/archive-final/outputs-sample.txt",
   "list_sha256": "12631fce076563041c72cc96a52ba766fa7a16b1f4c73fc2494fcf4d484dfb21",
   "network": "preprod",
   "not_live": 1,
@@ -64,17 +66,21 @@
       "p99": 9695
     },
     "latency_ms": {
-      "max": 7.72,
-      "p50": 3.593,
-      "p90": 6.564,
-      "p99": 7.72
+      "max": 4.333,
+      "p50": 2.791,
+      "p90": 3.578,
+      "p99": 4.333
     },
     "samples": 39
   },
   "raw": [
     {
       "file": "address-tree-requests.tsv",
-      "sha256": "5aed0c00fbee9ff0947508c6b309444ab409cf3c4b27457d2809bbd8ff272298"
+      "sha256": "af8eb34315d13654661f799287ed640e7fc10be789f294495bf7228e110f274e"
+    },
+    {
+      "file": "address-tree-requests-drawn.txt",
+      "sha256": "b9dc5f21cf688b697bd257521592bede3c174f07b8fda35c9a8a2868b4a3b7bf"
     }
   ],
   "recipe": "request-sample preprod 40",
@@ -89,10 +95,10 @@
       "p99": 18987777
     },
     "latency_ms": {
-      "max": 10616.532,
-      "p50": 2.4,
-      "p90": 613.906,
-      "p99": 10616.532
+      "max": 10083.23,
+      "p50": 2.398,
+      "p90": 523.852,
+      "p99": 10083.23
     },
     "samples": 39
   }
