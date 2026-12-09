@@ -1,0 +1,99 @@
+{
+  "answered": 39,
+  "chain_point": {
+    "block_hash": "f0ad8b32b3f90f6cf018f182b2820d0dfe1b993d669cd6c8979047f21a76499e",
+    "slot": 141117995
+  },
+  "chain_point_after": {
+    "block_hash": "f0ad8b32b3f90f6cf018f182b2820d0dfe1b993d669cd6c8979047f21a76499e",
+    "slot": 141117995
+  },
+  "drawn": [
+    "8be30b0ac39dc2e1c4febfd65c78f8451ca6d1b582c90a493d0df613b0de58f6#1",
+    "bb52e22ce4da0e869a7d51d5f5f5f3b6632897555b455d989906701526ba930e#8",
+    "a83f98d5d82b286c58f583f311a913d947762d55b73980510adba46c99ff9f2f#0",
+    "cf291af07739e010cad8ab499b580b946a5983284db9f38621207fe36f788099#0",
+    "eed883b812727a21e4bc242bfc73fd7d158ce48d48dc60b8f8b6f4055abf302f#0",
+    "875c3c1434626bdcfa82ffd826ff45654eaa6830de2a63cf877a9592b889bb8a#1",
+    "7011af381ec6e88f9bc88abd3381cb04b6cb99b2b294874458634d2151c7db1c#0",
+    "d9f41276b6aaa7c2e2066d1fca2e6e5744b973288e3d98905b8a8cbf7d800a79#0",
+    "e2337a537c50add0fd26c95d784a101a6a969a00a95220762c32ce83ec496d22#1",
+    "b386b19808b9a28affe61177bd4c5de75b4d5c63b864ff95ef4b6119f4866bbd#1",
+    "3950165ebfdaab5df96df66dacaebc115b9b1aab573c9e7c3c322dfc24fbd5e5#1",
+    "bbdebf59a091726695d8d791ee4d2c0a69d7bf99c02fc9a55589bc8c99050b70#1",
+    "ed18017c4c17d8682e61d5ace936a68d82b35680224a454a97fad632bbce708e#1",
+    "038913cea0ee2b469d883d5014815bc9345b827afdc75ffc230d21f9f6894684#1",
+    "7fff88bc6d13ca5aa15dc51bbe737493bc056fc8dca521bfe6afdd3c12204135#1",
+    "bb52e22ce4da0e869a7d51d5f5f5f3b6632897555b455d989906701526ba930e#4",
+    "11eadc94b32bcb0aa6550d10fd14aa2c7e303f1b5ea7c03b49c8fc053b8ec6ec#1",
+    "1a79cf364da66845cfd508cea262a827098dd7a6c118e25cee2417ba07a268dc#1",
+    "36740f6d89b8ffbc28da227334cb94ab8bdf453c8d705490616ad6da77210ed8#0",
+    "33cb8cdb46c175c98afa772d18aadc9fb17cdacaf3a251cb80d0a84468274cae#1",
+    "13a07e4a8d3864df56c6cca50f514977ecf4cabe5d3e8c106dd8e5d323cad7fe#0",
+    "640ce8b9560517192ab1eb2bb7395250c6e13193013ca4941989259452ed91b0#0",
+    "038913cea0ee2b469d883d5014815bc9345b827afdc75ffc230d21f9f6894684#0",
+    "7011af381ec6e88f9bc88abd3381cb04b6cb99b2b294874458634d2151c7db1c#1",
+    "725fb2c95254b85435f0327d30b0b32ba1163f17c7465f594e3b500642b03ba2#1",
+    "13a07e4a8d3864df56c6cca50f514977ecf4cabe5d3e8c106dd8e5d323cad7fe#1",
+    "c44f96b42717dc7169192099684813f1febcd29e5cfc2d192b008debde25a81d#0",
+    "7ed1e01a9750bdd120c0a1dc0faefb7f0dc721fb229c87327ddb8734444d88ec#0",
+    "e0fa51db5058b6a61e46422aa439ced87fd5232b2ff632946163fbcb3b6e1711#0",
+    "9ad9fe6fd1d3669a872fdf4b2173d088f766cd3edb800ec2d74af92c9ecb5a18#0",
+    "81b5ef8316b072b1dd914bee31eda4ed691a7dee86b234278e3ff955dc1e35b0#0",
+    "6b8eab9e1ae6c76f0e635d9fcfa27bed803b444591f33a684ae8d71f2fb154b9#1",
+    "cf291af07739e010cad8ab499b580b946a5983284db9f38621207fe36f788099#1",
+    "9124d4642f472c140468630763fd9e508eb6f02aa1572fce25dc46f6a3eb9854#1",
+    "2b13d2108f9ca9a55bf1cb96ffc74b45edb518c13ef5c17d672613ef85d86e0e#1",
+    "d5b0548bca09af9a1c8d435357b42d1b343e9db6d2e9982e793cfd5421a0a201#0",
+    "e0fa51db5058b6a61e46422aa439ced87fd5232b2ff632946163fbcb3b6e1711#1",
+    "0e092ed24b47ebd581533bba484f70001b166f3f6a1f1bc79218fda7be586266#0",
+    "ed3b834ae7be50dc67e49c63313ea5190c1b83ed84005b49cd956eabd0d8aa4f#1",
+    "fb5089ff523a1055bd9275ee78e07ae59ee252e69e08b0affdd6b699bd51fc11#1"
+  ],
+  "hardware": "sizing-host",
+  "list_sha256": "12631fce076563041c72cc96a52ba766fa7a16b1f4c73fc2494fcf4d484dfb21",
+  "network": "preprod",
+  "not_live": 1,
+  "outputs": 40,
+  "part": "address-tree",
+  "proof": {
+    "bytes": {
+      "max": 9695,
+      "p50": 5695,
+      "p90": 7135,
+      "p99": 9695
+    },
+    "latency_ms": {
+      "max": 7.72,
+      "p50": 3.593,
+      "p90": 6.564,
+      "p99": 7.72
+    },
+    "samples": 39
+  },
+  "raw": [
+    {
+      "file": "address-tree-requests.tsv",
+      "sha256": "5aed0c00fbee9ff0947508c6b309444ab409cf3c4b27457d2809bbd8ff272298"
+    }
+  ],
+  "recipe": "request-sample preprod 40",
+  "seed": 1,
+  "source": "outputs-sample.txt of the preprod archive scan (archive-final): the outputs created in epochs 321-330 and unspent when the scan reached the tip at slot 141115485",
+  "status": "measured",
+  "utxos_by_address": {
+    "answer_bytes": {
+      "max": 18987777,
+      "p50": 1170,
+      "p90": 1125575,
+      "p99": 18987777
+    },
+    "latency_ms": {
+      "max": 10616.532,
+      "p50": 2.4,
+      "p90": 613.906,
+      "p99": 10616.532
+    },
+    "samples": 39
+  }
+}
