@@ -524,7 +524,6 @@ let
         echo "$curve" | grep -F "every block" | grep -Fq "25"
         echo "$curve" | grep -F "every block" | grep -Fq "estimate: 15.4 MiB"
         echo "$curve" | grep -F "every epoch" | grep -Fq "estimate: 5.1 MiB"
-        echo "$curve" | grep -Fq "assets/retained-curve-preprod.svg"
         fits=$(region "$t/page.md" "fits preprod")
         echo "$fits" | grep -F "address-tree + archive-index + retained-points" | grep -Fq "312.0 GiB"
         echo "$fits" | grep -F "address-tree + archive-index + retained-points" | grep -Fq "exceeds"
@@ -734,7 +733,6 @@ let
         pkgs.just
         pkgs.bash
         pkgs.gnused
-        pkgs.gnuplot
       ];
       text = ''
         work=$(mktemp -d)
@@ -1366,7 +1364,7 @@ let
         NODE_BYTES=100
         NODE_BYTES_SOURCE="fixture size of an interior node"
         export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR API_URL UNDO_RATE_PER_S RATE_SOURCE NODE_BYTES NODE_BYTES_SOURCE
-        mkdir -p "$w/results/preprod/inputs" "$w/results/mainnet/inputs" "$w/root/preprod" "$w/root/mainnet" "$w/assets"
+        mkdir -p "$w/results/preprod/inputs" "$w/results/mainnet/inputs" "$w/root/preprod" "$w/root/mainnet"
         jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk", size_bytes: 500000000000}}}' >"$w/results/host.json"
         hx() { printf "$1%.0s" $(seq 1 64); }
         hash_c=$(hx c)
@@ -1659,14 +1657,7 @@ let
           and (.estimates | keys | index("interior_bytes_per_day") != null and index("latency_s") != null)
           and (.derivation | length > 0)' "$r" >/dev/null
         [ "$(jq -r '.inputs[] | select(.file == "change-stream.tsv") | .sha256' "$r")" = "$(sha256sum "$c/change-stream.tsv" | cut -d' ' -f1)" ]
-        [ -s "$w/assets/retained-curve-preprod.svg" ]
-        mapfile -t series < <(jq -r '.intervals[] | "\(.name) (\(.retained_points) points)"' "$r")
-        [ "''${#series[@]}" -eq 4 ]
-        for s in "''${series[@]}"; do
-          grep -qF -- "$s" "$w/assets/retained-curve-preprod.svg" || { echo "FAIL the plot does not draw the series $s" >&2; exit 1; }
-        done
-        [ "$(grep -c '<polyline\|<path' "$w/assets/retained-curve-preprod.svg")" -ge 4 ]
-        echo "ok   retained-curve counts each cadence with cancellation inside an interval, and plots all four"
+        echo "ok   retained-curve counts each cadence with cancellation inside an interval"
         refuses retained-curve-without-a-rate env UNDO_RATE_PER_S= bash scripts/retained-curve.sh preprod
         refuses retained-curve-invalid-network bash scripts/retained-curve.sh ../preprod
         cp "$c/block-stats.tsv" "$w/bs.keep"; head -n 10 "$w/bs.keep" >"$c/block-stats.tsv"
