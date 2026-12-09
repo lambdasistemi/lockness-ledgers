@@ -63,7 +63,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Build with cabal
-        run: nix develop -c cabal build all --enable-tests -O0
+        # the runner's home has no package index: fetch it, at the index states of cabal.project
+        run: nix develop -c bash -c 'cabal update && cabal build all --enable-tests -O0'
 
   site:
     name: Site
