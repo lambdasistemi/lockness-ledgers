@@ -1,0 +1,7 @@
+process: restart pid 4175320 proc_start 436307540
+VmHWM:	 4266224 kB
+VmRSS:	  923652 kB
+du -sb of the database directory: 2368334148	/srv/prod-hot/lockness-sizing/preprod/db
+point read before: {"block_hash":"625bc627003cb34208709ae5124e1b3af424004906d13c84ad601375fe53469c","slot":141111625}
+point read after: {"block_hash":"625bc627003cb34208709ae5124e1b3af424004906d13c84ad601375fe53469c","slot":141111625}
+metrics utxoChangesCount: 13274
