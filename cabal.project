@@ -32,8 +32,8 @@ source-repository-package
 source-repository-package
   type: git
   location: https://github.com/lambdasistemi/chain-follower
-  tag: d592a5015f8d7edb2d6022936a67a054dfe5329f
-  --sha256: 1pm2yhsm2zg5nv01aixv6ss21f2ka8ysq6dv2q4mpf9smz0m8g78
+  tag: ef0f45dd1a3961621f32527c652a748efa20c17c
+  --sha256: 03xpdy7xl8354kk42qqjj25sx0fcz6lfjrv770jmk4jvk5p964cp
 
 source-repository-package
   type: git
