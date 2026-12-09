@@ -1,7 +1,7 @@
 {-# LANGUAGE RankNTypes #-}
 
 {- |
-Module      : Lockness.Ledgers.Archive.Node
+Module      : Lockness.Services.Archive.Node
 Description : Reading one block from the node over node-to-client chain sync
 License     : Apache-2.0
 
@@ -10,7 +10,7 @@ read by asking chain sync to intersect at the block before it and
 taking the next block it sends. The only way in is the node's local
 socket.
 -}
-module Lockness.Ledgers.Archive.Node
+module Lockness.Services.Archive.Node
     ( NodeConnection (..)
     , NodeRefusal (..)
     , nodeAtSocket
@@ -48,7 +48,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short qualified as SBS
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Word (Word32, Word64)
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Types
     ( BlockPoint (..)
     , Predecessor (..)
     )

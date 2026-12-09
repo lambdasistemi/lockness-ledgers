@@ -19,21 +19,21 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Time.Clock (UTCTime)
 import Data.Word (Word32, Word64)
-import Lockness.Ledgers.Archive.Columns
+import Lockness.Services.Archive.Columns
     ( ArchiveSizes (..)
     , AssetTxKey (..)
     , ColumnSize (..)
     , TxLocation (..)
     , archiveSizes
     )
-import Lockness.Ledgers.Archive.Fetch
+import Lockness.Services.Archive.Fetch
     ( ArchiveReader (..)
     , FetchTimings (..)
     , FetchedTx (..)
     , fetchTransaction
     , withArchiveReader
     )
-import Lockness.Ledgers.Archive.Lineage
+import Lockness.Services.Archive.Lineage
     ( LineageOutcome (..)
     , LineageWalk (..)
     , ReadbackSummary (..)
@@ -42,20 +42,20 @@ import Lockness.Ledgers.Archive.Lineage
     , replayLineageSet
     , walkLineage
     )
-import Lockness.Ledgers.Archive.Node
+import Lockness.Services.Archive.Node
     ( NodeConnection (..)
     , blockPointOf
     , encodeBlock
     , nodeAtSocket
     )
-import Lockness.Ledgers.Archive.Scan
+import Lockness.Services.Archive.Scan
     ( ScanConfig (..)
     , ScanSummary (..)
     , StartPoint (..)
     , freeBytesOf
     , runScan
     )
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Types
     ( ArchiveFilters (..)
     , AssetId (..)
     , BlockPoint (..)

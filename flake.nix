@@ -68,7 +68,7 @@
         mkdocs-terminal
       ]);
 
-      site = pkgs.runCommand "lockness-ledgers-site" { nativeBuildInputs = [ docsPython ]; } ''
+      site = pkgs.runCommand "lockness-services-site" { nativeBuildInputs = [ docsPython ]; } ''
         cd ${self}
         mkdocs build --strict --site-dir $out
       '';
@@ -101,7 +101,7 @@
       };
 
       project = haskellPkgs.haskell-nix.cabalProject' {
-        name = "lockness-ledgers";
+        name = "lockness-services";
         src = ./.;
         compiler-nix-name = "ghc9123";
         shell = {
@@ -127,7 +127,7 @@
         modules = [
           nativeLibraries
           {
-            packages.lockness-ledgers.components.tests.archive-tests.preCheck =
+            packages.lockness-services.components.tests.archive-tests.preCheck =
               "export ARCHIVE_FIXTURES=${./test/fixtures}";
           }
         ];
@@ -137,13 +137,13 @@
       };
       # The checks build with warnings as errors; the dev shell does not.
       strictProject = project.appendModule {
-        modules = [{ packages.lockness-ledgers.ghcOptions = [ "-Werror" ]; }];
+        modules = [{ packages.lockness-services.ghcOptions = [ "-Werror" ]; }];
       };
-      components = strictProject.hsPkgs.lockness-ledgers.components;
+      components = strictProject.hsPkgs.lockness-services.components;
 
       checks = import ./nix/checks.nix {
         inherit pkgs site components lintPkgs;
-        haskellChecks = strictProject.hsPkgs.lockness-ledgers.checks;
+        haskellChecks = strictProject.hsPkgs.lockness-services.checks;
         src = self;
       };
     in

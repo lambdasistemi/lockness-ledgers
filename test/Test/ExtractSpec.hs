@@ -9,9 +9,9 @@ import Control.Monad (forM_)
 import Data.List (sort)
 import Data.Maybe (isJust)
 import Data.Set qualified as Set
-import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
-import Lockness.Ledgers.Archive.Node (decodeBlock)
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Extract (extractBlockFacts)
+import Lockness.Services.Archive.Node (decodeBlock)
+import Lockness.Services.Archive.Types
 import Test.Fixtures
 import Test.Hspec
 import Test.Independent

@@ -1,4 +1,4 @@
-# lockness-ledgers constitution
+# lockness-services constitution
 
 ## Purpose
 

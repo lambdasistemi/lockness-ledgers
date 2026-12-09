@@ -16,7 +16,7 @@ import Data.ByteString qualified as BS
 import Data.List (sort)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word64)
-import Lockness.Ledgers.Archive.Node (decodeBlock)
+import Lockness.Services.Archive.Node (decodeBlock)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.Environment (lookupEnv)
 import System.FilePath (dropExtension, takeExtension, (</>))

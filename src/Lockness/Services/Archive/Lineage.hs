@@ -1,5 +1,5 @@
 {- |
-Module      : Lockness.Ledgers.Archive.Lineage
+Module      : Lockness.Services.Archive.Lineage
 Description : Walks, readbacks and replays of an asset's transactions
 License     : Apache-2.0
 
@@ -10,7 +10,7 @@ hashes to its identifier (the fetch checks that), and the asset is in
 the output the walk follows. A link that cannot be checked or is broken
 ends the walk with the reason; it is never skipped.
 -}
-module Lockness.Ledgers.Archive.Lineage
+module Lockness.Services.Archive.Lineage
     ( -- * Walking back to the mint
       LineageWalk (..)
     , LineageLink (..)
@@ -35,18 +35,18 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
-import Lockness.Ledgers.Archive.Columns
+import Lockness.Services.Archive.Columns
     ( AssetTxKey (..)
     , TxLocation (..)
     )
-import Lockness.Ledgers.Archive.Fetch
+import Lockness.Services.Archive.Fetch
     ( ArchiveReader (..)
     , FetchRefusal (..)
     , FetchedTx (..)
     , fetchTransaction
     )
-import Lockness.Ledgers.Archive.Node (NodeConnection)
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Node (NodeConnection)
+import Lockness.Services.Archive.Types
 
 -- | One transaction of a lineage and the output the walk followed into it.
 data LineageLink = LineageLink

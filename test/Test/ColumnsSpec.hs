@@ -6,8 +6,8 @@ License     : Apache-2.0
 module Test.ColumnsSpec (spec) where
 
 import Data.ByteString qualified as BS
-import Lockness.Ledgers.Archive.Columns
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Columns
+import Lockness.Services.Archive.Types
 import Test.Hspec
 
 spec :: Spec

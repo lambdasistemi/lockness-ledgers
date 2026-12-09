@@ -1,5 +1,5 @@
 {- |
-Module      : Lockness.Ledgers.Archive.Stream
+Module      : Lockness.Services.Archive.Stream
 Description : The change stream and the per-block statistics files
 License     : Apache-2.0
 
@@ -26,7 +26,7 @@ commit records the length of each file after the block, and a start or a
 rollback cuts each file to exactly that length, so a block the database
 never took, or a torn write of one, leaves nothing behind.
 -}
-module Lockness.Ledgers.Archive.Stream
+module Lockness.Services.Archive.Stream
     ( Streams
     , openStreams
     , closeStreams
@@ -50,7 +50,7 @@ import Data.ByteString.Lazy.Char8 qualified as BLC
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Types
     ( BlockFacts (..)
     , BlockPoint (..)
     , OutputFact (..)

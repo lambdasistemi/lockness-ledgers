@@ -10,15 +10,15 @@ import Data.ByteString qualified as BS
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
 import Database.KV.Transaction (insert)
-import Lockness.Ledgers.Archive.Columns
-import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
-import Lockness.Ledgers.Archive.Fetch
-import Lockness.Ledgers.Archive.Node
+import Lockness.Services.Archive.Columns
+import Lockness.Services.Archive.Extract (extractBlockFacts)
+import Lockness.Services.Archive.Fetch
+import Lockness.Services.Archive.Node
     ( NodeConnection (..)
     , NodeRefusal (..)
     )
-import Lockness.Ledgers.Archive.Scan
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Scan
+import Lockness.Services.Archive.Types
 import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
 import Test.Archive

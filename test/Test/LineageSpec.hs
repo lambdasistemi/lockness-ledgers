@@ -15,15 +15,15 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as Base16
 import Data.Map.Strict qualified as Map
 import Database.KV.Transaction (delete, insert)
-import Lockness.Ledgers.Archive.Columns
-import Lockness.Ledgers.Archive.Fetch
-import Lockness.Ledgers.Archive.Lineage
-import Lockness.Ledgers.Archive.Node
+import Lockness.Services.Archive.Columns
+import Lockness.Services.Archive.Fetch
+import Lockness.Services.Archive.Lineage
+import Lockness.Services.Archive.Node
     ( NodeConnection (..)
     , NodeRefusal (..)
     )
-import Lockness.Ledgers.Archive.Scan
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Scan
+import Lockness.Services.Archive.Types
 import System.FilePath ((</>))
 import Test.Archive
 import Test.Fixtures

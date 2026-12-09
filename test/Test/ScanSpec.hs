@@ -17,10 +17,10 @@ import Data.Maybe (isNothing)
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Database.KV.Transaction (insert, query)
-import Lockness.Ledgers.Archive.Columns
-import Lockness.Ledgers.Archive.Scan
-import Lockness.Ledgers.Archive.Stream
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Columns
+import Lockness.Services.Archive.Scan
+import Lockness.Services.Archive.Stream
+import Lockness.Services.Archive.Types
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import Test.Archive

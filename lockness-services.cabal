@@ -1,5 +1,5 @@
 cabal-version:   3.4
-name:            lockness-ledgers
+name:            lockness-services
 version:         0.1.0.0
 synopsis:        Archive and lineage scanner of the Lockness ledger provider
 description:
@@ -35,14 +35,14 @@ library
   hs-source-dirs:   src
   default-language: GHC2021
   exposed-modules:
-    Lockness.Ledgers.Archive.Columns
-    Lockness.Ledgers.Archive.Extract
-    Lockness.Ledgers.Archive.Fetch
-    Lockness.Ledgers.Archive.Lineage
-    Lockness.Ledgers.Archive.Node
-    Lockness.Ledgers.Archive.Scan
-    Lockness.Ledgers.Archive.Stream
-    Lockness.Ledgers.Archive.Types
+    Lockness.Services.Archive.Columns
+    Lockness.Services.Archive.Extract
+    Lockness.Services.Archive.Fetch
+    Lockness.Services.Archive.Lineage
+    Lockness.Services.Archive.Node
+    Lockness.Services.Archive.Scan
+    Lockness.Services.Archive.Stream
+    Lockness.Services.Archive.Types
 
   build-depends:
     , base >=4 && <5
@@ -98,7 +98,7 @@ executable archive-scan
     , containers
     , directory
     , filepath
-    , lockness-ledgers
+    , lockness-services
     , optparse-applicative
     , text
     , time
@@ -134,5 +134,5 @@ test-suite archive-tests
     , directory
     , filepath
     , hspec
-    , lockness-ledgers
+    , lockness-services
     , rocksdb-kv-transactions:kv-transactions
