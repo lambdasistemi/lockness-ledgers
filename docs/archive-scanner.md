@@ -25,7 +25,7 @@ One executable, `archive-scan`, follows a network over the node-to-client chain-
 | `spent_by` | output reference | the id of the transaction that spends it (its collateral inputs when invalid) |
 | `asset_txs` | policy, asset name, slot, transaction id | nothing |
 | `filtered` | transaction id | the transaction as the block carries it, with its validity flag |
-| `live` | output reference | the address, for outputs at the selected addresses that are still unspent |
+| `live` | output reference | not filled: address filters are removed from the scanner (see below) |
 | `rollback` | slot | the inverse of the block, kept by the chain-following engine for the last 2161 blocks |
 
 A transaction whose scripts failed validation consumes its collateral inputs and creates only its collateral return output; its ordinary inputs, outputs and mint field never took effect and are not recorded as moves.
@@ -35,7 +35,7 @@ Beside the database the scan writes `change-stream.tsv` (a header line per block
 ## Run it
 
 ```text
-just archive-scan <network> [<slot> <block hash>]      # POLICY and WINDOW_START_SLOT stated, ADDRESSES optional
+just archive-scan <network> [<slot> <block hash>]      # POLICY and WINDOW_START_SLOT stated on the first launch
 just archive-sizes <network>
 just archive-fetch-sample <network> <n>
 just lineage-sample <network> <policy>
@@ -43,7 +43,7 @@ just lineage-sample <network> <policy>
 
 Each recipe takes the executable from `ARCHIVE_SCAN` (default `nix run .#archive-scan --`), keeps its data under `/srv/prod-hot/lockness-sizing/<network>/archive/` and writes its result under `docs/results/<network>/` with the chain point, the hardware reference and the raw observations it summarises. A refusal writes nothing. The recipes refuse an unknown network, a failed scanner, a scan that did not reach the tip and a data volume below 30 GiB free.
 
-A rerun of `archive-scan` resumes from the newest committed block. The database remembers the start point, the policies, the addresses and the change-stream window of the scan that created it, and refuses a run that differs.
+A rerun of `archive-scan` resumes from the newest committed block. The first launch records its command line in `run.env`, and every later launch runs exactly that command: another policy or window is refused by the recipe. A database created with a configuration record also refuses, in the scanner, a run that differs in start point, policies or window. A database written by an earlier build has no record, gets none written, and is resumed as it stands. The free space of the volume is read again after the scanner exits, and nothing is published when it is below the floor.
 
 ## Coverage and what the tests read
 
@@ -54,7 +54,7 @@ The tests read real blocks fetched from the preprod node (and, for Byron transac
 | every transaction of every block has exactly one index entry pointing at its block | `Test.ScanSpec`, index-complete-for-range |
 | a fetched transaction hashes to its identifier; bytes are the block's | `Test.FetchSpec`, `Test.ExtractSpec` (also with a length written longer than needed, in Byron and Conway) |
 | every spent-by entry names a transaction whose inputs (collateral when invalid) hold the key; reference inputs stay live | `Test.ScanSpec`, spent-by-consistent |
-| the filtered copy holds the transactions that touch the policy or an address, as the block carries them | `Test.ScanSpec`, filtered-copy-subset, against an independent replay |
+| the filtered copy holds the transactions whose outputs or valid mint field carry the policy, as the block carries them | `Test.ScanSpec`, filtered-copy-subset, against an independent replay |
 | after a rollback no column, no file holds anything above the point; the state equals one that never saw the displaced blocks | `Test.ScanSpec`, `Test.StreamSpec` |
 | a stop at any point, a torn write included, is repaired at the next start | `Test.ScanSpec`, restart cases |
 | the change stream and the statistics agree with the blocks; the list of live outputs is the unspent outputs of the window | `Test.StreamSpec` |
@@ -62,7 +62,7 @@ The tests read real blocks fetched from the preprod node (and, for Byron transac
 
 ## What it refuses, and what it never does
 
-- Address filters need a scan from the origin, because an output created at a selected address before the start point would not be tracked.
+- There is no address filter: the filtered copy selects by policy only. A copy selected by address cannot say that it saw every output at that address unless the scan started at the origin, so the report shows that copy as pending (address filters removed: start-point coverage not guaranteed).
 - A block applied far from the tip, without a stored inverse, cannot be rolled back; an intersection below the rollback coverage stops the scan, naming the gap.
 - The free space of the data volume is read before the start, after every commit and at the end; below the floor (30 GiB by default) the scan stops and publishes neither summary nor list.
 - A database written before the side-file sizes were recorded can be read but not resumed.

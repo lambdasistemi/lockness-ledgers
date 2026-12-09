@@ -1117,10 +1117,32 @@ let
         refuses archive-scan-failed-scanner env FAKE_MODE=fail bash scripts/archive-scan.sh preprod
         refuses archive-scan-short-of-the-tip env FAKE_MODE=short bash scripts/archive-scan.sh preprod
         refuses archive-scan-below-the-disk-floor env MIN_FREE_GB=999999999 bash scripts/archive-scan.sh preprod
-        refuses archive-scan-without-policy env POLICY= bash scripts/archive-scan.sh preprod
-        refuses archive-scan-without-window env WINDOW_START_SLOT= bash scripts/archive-scan.sh preprod
+        refuses archive-scan-without-policy env SIZING_ROOT="$w/fresh" POLICY= bash scripts/archive-scan.sh preprod
+        refuses archive-scan-without-window env SIZING_ROOT="$w/fresh" WINDOW_START_SLOT= bash scripts/archive-scan.sh preprod
         refuses archive-scan-bad-start-point bash scripts/archive-scan.sh preprod 12 nothex
-        refuses archive-scan-addresses-from-a-point env ADDRESSES=00ff bash scripts/archive-scan.sh preprod 12 "$(printf 'b%.0s' $(seq 1 64))"
+        # a rerun relaunches exactly the recorded command: another policy or window is refused
+        grep -q "^command=$w/bin/scanner scan --network preprod " "$w/root/preprod/archive/run.env"
+        refuses archive-scan-another-policy env POLICY="$(printf 'd%.0s' $(seq 1 56))" bash scripts/archive-scan.sh preprod
+        refuses archive-scan-another-window env WINDOW_START_SLOT=999 bash scripts/archive-scan.sh preprod
+        env -u POLICY -u WINDOW_START_SLOT bash scripts/archive-scan.sh preprod
+        echo "ok   a rerun takes the policy and the window from the recorded launch"
+        # the free space after the scanner has exited decides whether anything is published
+        mkdir -p "$w/dfbin"
+        cat >"$w/dfbin/df" <<'FAKEDF'
+        #!${pkgs.bash}/bin/bash
+        n=$(cat "$DF_COUNT" 2>/dev/null || echo 0)
+        echo $((n + 1)) >"$DF_COUNT"
+        echo Avail
+        if [ "$n" -eq 0 ]; then echo 100G; else echo 5G; fi
+        FAKEDF
+        chmod +x "$w/dfbin/df"
+        rm -f "$w/df-count"
+        refuses archive-scan-below-the-floor-after-the-scan env PATH="$w/dfbin:$PATH" DF_COUNT="$w/df-count" MIN_FREE_GB=10 bash scripts/archive-scan.sh preprod
+        # a run.env written by hand, as the official launches are, is relaunched as it stands
+        mkdir -p "$w/hand/preprod/archive"
+        printf 'start_utc=2026-12-09T00:00:00Z\nrevision=abc\ncommand=%s scan --network preprod --database %s/db --output-dir %s --policy %s --window-start-slot 100 --stop-at-tip\n' "$w/bin/scanner" "$w/hand/preprod/archive" "$w/hand/preprod/archive" "$POLICY" >"$w/hand/preprod/archive/run.env"
+        env SIZING_ROOT="$w/hand" bash scripts/archive-scan.sh preprod
+        echo "ok   a run.env of the official launches is relaunched as it stands"
 
         bash scripts/archive-sizes.sh preprod
         jq -e '.db_bytes == 986 and .entries == {tx_index: 10, blocks: 2} and .directory_bytes == 1000000 and .engine_log_bytes == 86' "$w/results/preprod/archive-index-tip.json" >/dev/null
