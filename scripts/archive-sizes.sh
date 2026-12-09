@@ -13,6 +13,12 @@
 # compression, and the size of the database directory on disk, with the raw
 # output of the scanner, archive-sizes.txt, named by its sha256. An empty
 # database, a scanner that fails or an unreadable answer writes nothing.
+#
+# A database cannot be opened without changing its files. When <root>/<network>/<archive>/original-reading.txt exists
+# the directory holds a copy made after that reading of the original (source=<path>, du_sb=<bytes of du -sb>, taken
+# before the copy): the size on disk published is then the original's, the result names the original as copy_of, and the
+# reading is kept as archive-db-original-reading.txt and named by its sha256. A reading with no source or no size
+# stops the recipe.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -31,10 +37,27 @@ $scan sizes --network "$network" --database "$data/db" >"$stage/archive-sizes.tx
 jq -e '.chain_point | type == "object"' "$stage/archive-sizes.txt" >/dev/null || die "the archive holds no block"
 
 sha=$(sha256sum "$stage/archive-sizes.txt" | cut -d' ' -f1)
+
+# a database that was copied before it was opened carries the reading of the original, taken before the copy
+reading=$data/original-reading.txt
+copy_of=
+disk=null
+readsha=
+published=(archive-sizes.txt)
+if [[ -e $reading ]]; then
+  [[ $(grep -c '^source=.' "$reading" || true) -eq 1 && $(grep -c '^du_sb=[0-9][0-9]*$' "$reading" || true) -eq 1 ]] ||
+    die "$reading names no single source and no single size in bytes (source=<path> and du_sb=<bytes>)"
+  copy_of=$(sed -n 's/^source=//p' "$reading")
+  disk=$(sed -n 's/^du_sb=//p' "$reading")
+  cp "$reading" "$stage/archive-db-original-reading.txt"
+  readsha=$(sha256sum "$stage/archive-db-original-reading.txt" | cut -d' ' -f1)
+  published+=(archive-db-original-reading.txt)
+fi
 part() {  # <part> <column>...: the result of a part from the sizes of its columns
   local name=$1
   shift
   jq -S --arg network "$network" --arg hardware "$hardware" --arg part "$name" --arg sha "$sha" \
+    --arg copy "$copy_of" --argjson disk "$disk" --arg readsha "$readsha" \
     --argjson columns "$(printf '%s\n' "$@" | jq -R . | jq -s .)" '
     . as $r
     | [$r.columns[] | select(.name as $n | $columns | index($n))] as $mine
@@ -42,11 +65,12 @@ part() {  # <part> <column>...: the result of a part from the sizes of its colum
        chain_point: $r.chain_point, hardware: $hardware,
        db_bytes: ($mine | map(.key_bytes + .value_bytes) | add),
        entries: ($mine | map({key: .name, value: .entries}) | from_entries),
-       directory_bytes: $r.directory_bytes,
+       directory_bytes: (if $copy == "" then $r.directory_bytes else $disk end),
        engine_log_bytes: ($r.columns[] | select(.name == "rollback") | .key_bytes + .value_bytes),
-       raw: [{file: "archive-sizes.txt", sha256: $sha}]}' "$stage/archive-sizes.txt"
+       raw: ([{file: "archive-sizes.txt", sha256: $sha}] + (if $copy == "" then [] else [{file: "archive-db-original-reading.txt", sha256: $readsha}] end))}
+      + (if $copy == "" then {} else {copy_of: $copy} end)' "$stage/archive-sizes.txt"
 }
 part archive-index tx_index blocks >"$stage/archive-index-tip.json"
 part archive-copy filtered live >"$stage/archive-copy-tip.json"
 part lineage-indexes spent_by asset_txs >"$stage/lineage-indexes-tip.json"
-publish "$network" "$stage" archive-sizes.txt archive-index-tip.json archive-copy-tip.json lineage-indexes-tip.json
+publish "$network" "$stage" "${published[@]}" archive-index-tip.json archive-copy-tip.json lineage-indexes-tip.json

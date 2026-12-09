@@ -1434,10 +1434,13 @@ let
         echo "ok   archive-sizes takes the size on disk from the reading of the original, names the original, and keeps the bytes of the columns"
         printf 'utc=2026-12-09T07:46:36Z\nsource=/srv/x/db\ndu_sb=seven\nfiles=0\n' >"$reading"
         refuses archive-sizes-reading-without-a-size env FAKE_MODE=ok bash scripts/archive-sizes.sh preprod
+        grep -qF "original-reading.txt" "$w/err"
         printf 'utc=2026-12-09T07:46:36Z\ndu_sb=7777777\nfiles=0\n' >"$reading"
         refuses archive-sizes-reading-without-a-source env FAKE_MODE=ok bash scripts/archive-sizes.sh preprod
+        grep -qF "original-reading.txt" "$w/err"
         : >"$reading"
         refuses archive-sizes-empty-reading env FAKE_MODE=ok bash scripts/archive-sizes.sh preprod
+        grep -qF "original-reading.txt" "$w/err"
         rm "$reading"
         bash scripts/archive-sizes.sh preprod
         jq -e '.directory_bytes == 1000000 and (has("copy_of") | not) and (.raw | map(.file)) == ["archive-sizes.txt"]' "$w/results/preprod/archive-index-tip.json" >/dev/null
