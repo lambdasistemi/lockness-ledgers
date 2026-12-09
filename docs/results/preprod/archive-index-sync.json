@@ -1,0 +1,43 @@
+{
+  "chain_point": {
+    "block_hash": "6edeb4ad3a88a773af1a49ae1b4ef722e1d8737e265a2ad80da32c7ed53212d2",
+    "slot": 141115485
+  },
+  "duration_h": 4.168,
+  "duration_resolution_s": 0,
+  "duration_s": 15004.378,
+  "finished_utc": "2026-12-09T06:44:51.819445598Z",
+  "hardware": "sizing-host",
+  "network": "preprod",
+  "observations": {
+    "alive_rows": 251,
+    "continuity_rows": 252,
+    "first_utc": "2026-12-09T02:34:51Z",
+    "last_utc": "2026-12-09T06:45:58Z",
+    "max_gap_s": 61
+  },
+  "part": "archive-index",
+  "proc_start": 436701007,
+  "raw": [
+    {
+      "file": "archive-run.env",
+      "sha256": "8769f0502afed50f82a99aecf5344c677a6a2de85c965c7c398e8d340b9aaae5"
+    },
+    {
+      "file": "archive-invocations.tsv",
+      "sha256": "bd96da1c5966c06343a48ac2ddb2eb2efc7b82d8c39bae9b9dc8e50ac8a85b31"
+    },
+    {
+      "file": "archive-continuity.tsv",
+      "sha256": "e3c1c2e6a1e5f783095491b3a7e3509c69c4de6de555eb064aaf5d3d85e160eb"
+    },
+    {
+      "file": "archive-scan-summary.txt",
+      "sha256": "c0cef2ca423459d8f19b5391b031ac827e36e0cc6e3bfd9db6b4a3db3ff293b5"
+    }
+  ],
+  "recipe": "archive-duration preprod",
+  "scanner_pid": 1171606,
+  "started_utc": "2026-12-09T02:34:47.441474251Z",
+  "status": "measured"
+}

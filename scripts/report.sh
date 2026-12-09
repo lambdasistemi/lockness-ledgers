@@ -12,7 +12,8 @@
 # Results: <results>/host.json, <results>/pending.json and
 # <results>/<network>/<part>-<kind>.json, retained-points-curve.json and fits.json (files under inputs/ are inputs of
 # recipes, not results). A value that is an estimate says so in the result (an estimates entry and a derivation) and the
-# cell reads "estimate:" and links the derivation. Every result carries a chain point
+# cell reads "estimate:" and links the derivation. A sync duration whose resolution is 0 was read from the clock of one
+# process (archive-duration) and shows no "late" bound. Every result carries a chain point
 # (slot and block hash), a hardware reference that host.json defines, a status
 # (measured or in-progress) and the recipe that produced it. A result without
 # them, or a part without a result and without a pending reason, stops the
@@ -112,19 +113,29 @@ def columns: [
   {id: "proof", label: "Proof size", kind: "requests"},
   {id: "latency", label: "Latency", kind: "requests"}];
 
+# the figures of the request cells, from the field each part measures them in: the address tree from its sample of
+# addresses and proofs, the archive index from the fetch of a transaction
+def answer_bytes:
+  if .part == "archive-index" then .transaction_bytes.p50
+  else .utxos_by_address.answer_bytes.p50 end;
+def latency_ms:
+  if .part == "archive-index" then {p50: .latency_ms.total.p50, p99: .latency_ms.total.p99}
+  else {p50: .proof.latency_ms.p50, p99: .proof.latency_ms.p99} end;
+
 # the text of one cell, from a measured result; null when its field is absent
 def value($id):
   if $id == "sync" then
     (if (.duration_s | num) and (.duration_resolution_s | num)
-     then "\(.duration_s | duration_up) (up to \(.duration_resolution_s | span_up) late)" else null end)
+     then (if .duration_resolution_s == 0 then "\(.duration_s | duration)" else "\(.duration_s | duration_up) (up to \(.duration_resolution_s | span_up) late)" end)
+     else null end)
   elif $id == "disk" then (if (.db_bytes | num) then .db_bytes | bytes else null end)
   elif $id == "memory" then (if (.rss_kb | num) then .rss_kb * 1024 | bytes else null end)
   elif $id == "rollback" then (if (.rollback_s | num) then .rollback_s | duration else null end)
-  elif $id == "answer" then (if (.utxos_by_address.answer_bytes.p50 | num) then .utxos_by_address.answer_bytes.p50 | bytes else null end)
+  elif $id == "answer" then (answer_bytes as $v | if ($v | num) then $v | bytes else null end)
   elif $id == "proof" then (if (.proof.bytes.p50 | num) then .proof.bytes.p50 | bytes else null end)
   elif $id == "latency" then
-    (if (.proof.latency_ms.p50 | num) and (.proof.latency_ms.p99 | num)
-     then "p50 \(.proof.latency_ms.p50 | f1) ms, p99 \(.proof.latency_ms.p99 | f1) ms" else null end)
+    (latency_ms as $l | if ($l | type) == "object" and ($l.p50 | num) and ($l.p99 | num)
+     then "p50 \($l.p50 | f1) ms, p99 \($l.p99 | f1) ms" else null end)
   else error("no cell named \($id)") end;
 
 def kinds: [columns[].kind] | unique;

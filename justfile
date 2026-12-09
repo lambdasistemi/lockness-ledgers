@@ -17,9 +17,9 @@ sync-summary network:
 tip-footprint network:
     bash scripts/tip-footprint.sh {{network}}
 
-# Record answer size, proof size and latency for n outputs
-request-sample network n:
-    bash scripts/request-sample.sh {{network}} {{n}}
+# Record answer size, proof size and latency for n outputs, drawn from the list of outputs when one is given
+request-sample network n *list:
+    bash scripts/request-sample.sh {{network}} {{n}} "{{list}}"
 
 # Regenerate the tables of docs/sizing.md from docs/results
 report:
@@ -53,6 +53,10 @@ archive-scan network *from:
 # Count the entries and bytes of every column of the archive database
 archive-sizes network:
     bash scripts/archive-sizes.sh {{network}}
+
+# How long the initial scan took, published only when one process is seen to have run all of it
+archive-duration network:
+    bash scripts/archive-duration.sh {{network}}
 
 # Fetch n transactions drawn from the index and time each stage
 archive-fetch-sample network n:

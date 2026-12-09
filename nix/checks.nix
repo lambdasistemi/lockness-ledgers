@@ -592,6 +592,36 @@ let
         expect_cell "$t/page.md" preprod "Archive index" 1 "pending (initial-scan time published separately)"
         region "$t/page.md" "preprod" | grep -F "restore" | grep -Fq "phase times not measured"
         echo "ok   a restarted sync lists its phases as pending and stays pending; the archive scan time stays pending as published separately"
+        # the scan time of an archive is the scanner's own clock: the cell reads an exact duration, and a duration with no resolution is not shown
+        t=$work/archive-duration
+        make_tree "$t"
+        cp "$work/page.md" "$t/page.md"
+        jq -n --arg h "$hash_a" '{recipe: "archive-duration preprod", network: "preprod", part: "archive-index", status: "measured", chain_point: {slot: 900, block_hash: $h}, hardware: "fixture-host", duration_s: 15004.378, duration_h: 4.168, duration_resolution_s: 0}' >"$t/preprod/archive-index-sync.json"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" preprod "Archive index" 1 "4.2 h [^preprod-archive-index-sync]"
+        grep -Fq "[^preprod-archive-index-sync]: slot 900, block $hash_a, hardware fixture-host" "$t/page.md"
+        expect_cell "$t/page.md" preprod "Archive index" 2 "pending (fixture reason for preprod/archive-index)"
+        jq 'del(.duration_resolution_s)' "$t/preprod/archive-index-sync.json" >"$t/preprod/archive-index-sync.json.new"
+        mv "$t/preprod/archive-index-sync.json.new" "$t/preprod/archive-index-sync.json"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" preprod "Archive index" 1 "pending (fixture reason for preprod/archive-index)"
+        echo "ok   the scan time of an archive reads as the duration the scanner recorded, and a duration without a resolution is not shown"
+        # the archive index answers a fetch by transaction: its answer size is the median transaction, its latency the total of a fetch; it gives no proof, which a cell-specific reason says
+        t=$work/archive-requests
+        make_tree "$t"
+        cp "$work/page.md" "$t/page.md"
+        jq '. + {"preprod/archive-index/proof": "the archive answers without a proof"}' "$t/pending.json" >"$t/pending.json.new"
+        mv "$t/pending.json.new" "$t/pending.json"
+        printf 'transaction\tstatus\n' >"$t/preprod/archive-index-requests.tsv"
+        rawsha=$(sha256sum "$t/preprod/archive-index-requests.tsv" | cut -d' ' -f1)
+        jq -n --arg h "$hash_a" --arg rawsha "$rawsha" '{recipe: "archive-fetch-sample preprod 5", network: "preprod", part: "archive-index", status: "measured", chain_point: {slot: 900, block_hash: $h}, hardware: "fixture-host", requested: 5, seed: 1, answered: 4, refused: 1, transaction_bytes: {p50: 2048, p90: 3072, p99: 3072, max: 3072}, latency_ms: {index: {p50: 1, p90: 2, p99: 2, max: 2}, block: {p50: 5, p90: 6, p99: 6, max: 6}, extract: {p50: 2, p90: 3, p99: 3, max: 3}, total: {p50: 12.5, p90: 40, p99: 80, max: 80}}, raw: [{file: "archive-index-requests.tsv", sha256: $rawsha}]}' >"$t/preprod/archive-index-requests.json"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" preprod "Archive index" 5 "2.0 KiB [^preprod-archive-index-requests]"
+        expect_cell "$t/page.md" preprod "Archive index" 6 "pending (the archive answers without a proof)"
+        expect_cell "$t/page.md" preprod "Archive index" 7 "p50 12.5 ms, p99 80.0 ms [^preprod-archive-index-requests]"
+        grep -Fq "[^preprod-archive-index-requests]: slot 900, block $hash_a, hardware fixture-host" "$t/page.md"
+        expect_cell "$t/page.md" preprod "Lineage indexes" 5 "pending (fixture reason for preprod/lineage-indexes)"
+        echo "ok   the archive index fills its answer and latency cells from the fetch sample and leaves its proof cell pending with its own reason"
         echo "report-fixtures: all fixture cases behave as stated"
       '';
     };
@@ -1047,9 +1077,23 @@ let
         read -r lo hi <<<"$proof_sizes"
         jq -e --argjson lo "$lo" --argjson hi "$hi" '.proof.bytes == {p50: $lo, p90: $hi, p99: $hi, max: $hi}' "$q" >/dev/null
         raw=$results/preprod/address-tree-requests.tsv
-        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" '.raw == [{file: "address-tree-requests.tsv", sha256: $sha}]' "$q" >/dev/null
+        drawn_file=$results/preprod/address-tree-requests-drawn.txt
+        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" --arg dsha "$(sha256sum "$drawn_file" | cut -d' ' -f1)" --arg path "$work/outputs.txt" '.raw == [{file: "address-tree-requests.tsv", sha256: $sha}, {file: "address-tree-requests-drawn.txt", sha256: $dsha}] and .list_path == $path and .list_lines == 4' "$q" >/dev/null
+        # the drawn lines are lines of the list, one for each drawn output, in the order drawn
+        [ "$(wc -l <"$drawn_file")" -eq 2 ]
+        [ "$(cut -d' ' -f1 "$drawn_file")" = "$(jq -r '.drawn[]' "$q")" ]
+        [ "$(grep -cxFf "$drawn_file" "$work/outputs.txt")" -eq 2 ]
         test "$(wc -l <"$raw")" -eq 5
         echo "ok   request-sample measured from the drawn outputs (proof bytes $lo and $hi)"
+
+        # the recipe of the justfile hands a third argument, the output list, to the script
+        cp "$q" "$work/requests-before.json"
+        cp "$work/outputs.txt" "$work/other-outputs.txt"
+        rm -f "$q"
+        just request-sample preprod 2 "$work/other-outputs.txt"
+        jq -e --arg sha "$(sha256sum "$work/other-outputs.txt" | cut -d' ' -f1)" '.status == "measured" and .list_sha256 == $sha and .outputs == 2' "$q" >/dev/null
+        cp "$work/requests-before.json" "$q"
+        echo "ok   the request-sample recipe forwards the list of outputs"
 
         # an output the service no longer holds (404) is counted, never timed or sized
         first_tx=$(cut -d'#' -f1 "$work/outputs.txt" | head -n 1)
@@ -1109,6 +1153,7 @@ let
         bash scripts/request-sample.sh preprod 2 "$work/outputs.txt"
         jq -e '.status == "in-progress" and .processed_slot == 95 and (has("proof") | not)' "$q" >/dev/null
         test ! -e "$raw"
+        test ! -e "$drawn_file"
         echo "ok   request-sample while syncing carries no sizes"
 
         # the source of the list is stated
@@ -1356,6 +1401,32 @@ let
         echo "ok   a completed scan publishes its sizes and the pending initial-scan cell"
         refuses archive-sizes-failed-scanner env FAKE_MODE=fail bash scripts/archive-sizes.sh preprod
         refuses archive-sizes-invalid-network bash scripts/archive-sizes.sh ../preprod
+        # a database that was copied before it was opened: the size on disk is the original's, read before the copy
+        reading=$w/root/preprod/archive/original-reading.txt
+        printf 'utc=2026-12-09T07:46:36Z\nsource=/srv/prod-hot/lockness-sizing/preprod/archive-final/db\ndu_sb=7777777\nfiles=2\nlisting (bytes, name)\n5 000001.sst\n6 LOG\n' >"$reading"
+        bash scripts/archive-sizes.sh preprod
+        for part in archive-index archive-copy lineage-indexes; do
+          jq -e --arg sha "$(sha256sum "$reading" | cut -d' ' -f1)" '
+            .directory_bytes == 7777777 and .copy_of == "/srv/prod-hot/lockness-sizing/preprod/archive-final/db"
+            and (.raw | map(.file)) == ["archive-sizes.txt", "archive-db-original-reading.txt"]
+            and .raw[1].sha256 == $sha' "$w/results/preprod/$part-tip.json" >/dev/null
+        done
+        cmp "$reading" "$w/results/preprod/archive-db-original-reading.txt"
+        jq -e '.db_bytes == 986' "$w/results/preprod/archive-index-tip.json" >/dev/null
+        echo "ok   archive-sizes takes the size on disk from the reading of the original, names the original, and keeps the bytes of the columns"
+        printf 'utc=2026-12-09T07:46:36Z\nsource=/srv/x/db\ndu_sb=seven\nfiles=0\n' >"$reading"
+        refuses archive-sizes-reading-without-a-size env FAKE_MODE=ok bash scripts/archive-sizes.sh preprod
+        grep -qF "original-reading.txt" "$w/err"
+        printf 'utc=2026-12-09T07:46:36Z\ndu_sb=7777777\nfiles=0\n' >"$reading"
+        refuses archive-sizes-reading-without-a-source env FAKE_MODE=ok bash scripts/archive-sizes.sh preprod
+        grep -qF "original-reading.txt" "$w/err"
+        : >"$reading"
+        refuses archive-sizes-empty-reading env FAKE_MODE=ok bash scripts/archive-sizes.sh preprod
+        grep -qF "original-reading.txt" "$w/err"
+        rm "$reading"
+        bash scripts/archive-sizes.sh preprod
+        jq -e '.directory_bytes == 1000000 and (has("copy_of") | not) and (.raw | map(.file)) == ["archive-sizes.txt"]' "$w/results/preprod/archive-index-tip.json" >/dev/null
+        echo "ok   archive-sizes refuses a reading it cannot use and, without one, keeps the size the scanner reports"
 
         bash scripts/archive-fetch-sample.sh preprod 5
         jq -e '.answered == 4 and .refused == 1 and .transaction_bytes.p50 == 200 and .transaction_bytes.max == 400 and .latency_ms.index.p50 == 1 and .latency_ms.total.max == 40 and .chain_point.slot == 5000' "$w/results/preprod/archive-index-requests.json" >/dev/null
@@ -1606,6 +1677,224 @@ let
         echo "ok   fits without a measured component leaves its configurations unestablished"
         mv "$w/ai.moved" "$p/archive-index-tip.json"
         echo "ok   recipes-final-report"
+        )
+        # the initial-scan time of the archive: published only for one process seen alive from its launch until after it wrote its summary
+        (
+        w=$(mktemp -d)
+        trap 'rm -rf "$w"' EXIT
+        LOCKNESS_FIXTURES=1
+        SIZING_ROOT=$w/root
+        RESULTS_DIR=$w/results
+        ARCHIVE_DIR=archive-final
+        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR ARCHIVE_DIR
+        in=$w/root/preprod/archive-final
+        r=$w/results/preprod/archive-index-sync.json
+        mkdir -p "$in" "$w/results/preprod"
+        jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk"}}}' >"$w/results/host.json"
+        hash_a=$(printf 'a%.0s' $(seq 1 64))
+        base=$(date -u -d 2026-12-09T02:00:00Z +%s)
+        ts() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+        summary_with() {  # a jq filter applied to the summary of the scan
+          jq "$1" "$in/scan-summary.json" >"$w/summary.new"
+          mv "$w/summary.new" "$in/scan-summary.json"
+        }
+        # a scan launched at base, seen every 60 s from 3 s after, that wrote its summary 10800.5 s after its own start
+        # and was seen alive until 120 s after, gone 60 s later
+        good_inputs() {
+          rm -f "$in"/*
+          printf 'scanner_pid=4242\nproc_start=777\nstart_utc=%s\nrevision=fixture\n' "$(ts $((base + 3)))" >"$in/run.env"
+          printf '%s\tfresh\n' "$(ts "$base")" >"$in/invocations.tsv"
+          jq -n --arg h "$hash_a" '{blocks: 10, finished_utc: "2026-12-09T05:00:00.750000000Z", first: {slot: 2, block_hash: $h}, invocations: 1, last: {slot: 5000, block_hash: $h}, live_outputs: 3, network: "preprod", outputs_created: 5, reached_tip: true, seconds: 10800.5, started_utc: "2026-12-09T02:00:00.250000000Z", transactions: 7}' >"$in/scan-summary.json"
+          {
+            printf 'utc\tpid\tproc_start\talive\tslot\n'
+            t=$((base + 3))
+            while [ "$t" -le $((base + 10800 + 120)) ]; do
+              printf '%s\t4242\t777\t1\t-\n' "$(ts "$t")"
+              t=$((t + 60))
+            done
+            printf '%s\t4242\t777\t0\t5000\n' "$(ts $((base + 10800 + 180)))"
+          } >"$in/continuity.tsv"
+        }
+        sums() { (cd "$w/results" && find . -type f -print0 | xargs -0 sha256sum | sort); }
+        refused() {  # <condition> <what changed>: the recipe names the condition, publishes nothing, executes nothing
+          local before
+          before=$(sums)
+          if bash scripts/archive-duration.sh preprod 2>"$w/err"; then
+            echo "FAIL archive-duration accepted $2" >&2
+            exit 1
+          fi
+          grep -qF "archive-duration: $1" "$w/err" || { echo "FAIL archive-duration refused $2 without saying '$1': $(cat "$w/err")" >&2; exit 1; }
+          [ "$(sums)" = "$before" ] || { echo "FAIL archive-duration refused $2 and still changed a result" >&2; exit 1; }
+          [ ! -e "$w/executed" ] || { echo "FAIL archive-duration executed text of $2" >&2; exit 1; }
+          echo "ok   archive-duration refuses $2"
+        }
+        cont_lines() { sed -n "$1" "$in/continuity.tsv"; }
+
+        # the positive case: the duration is the scanner's own, finished minus started, from a process seen alive throughout
+        good_inputs
+        inputs_before=$(cd "$in" && sha256sum -- * | sort)
+        bash scripts/archive-duration.sh preprod
+        jq -e --arg h "$hash_a" '
+          .recipe == "archive-duration preprod" and .network == "preprod" and .part == "archive-index" and .status == "measured"
+          and .hardware == "fixture-host" and .chain_point == {slot: 5000, block_hash: $h}
+          and .duration_s == 10800.5 and .duration_h == 3.0
+          and .duration_resolution_s == 0
+          and .started_utc == "2026-12-09T02:00:00.250000000Z" and .finished_utc == "2026-12-09T05:00:00.750000000Z"
+          and .scanner_pid == 4242 and .proc_start == 777
+          and (.raw | map(.file)) == ["archive-run.env", "archive-invocations.tsv", "archive-continuity.tsv", "archive-scan-summary.txt"]' "$r" >/dev/null
+        cmp "$in/run.env" "$w/results/preprod/archive-run.env"
+        cmp "$in/invocations.tsv" "$w/results/preprod/archive-invocations.tsv"
+        cmp "$in/continuity.tsv" "$w/results/preprod/archive-continuity.tsv"
+        cmp "$in/scan-summary.json" "$w/results/preprod/archive-scan-summary.txt"
+        for f in $(jq -r '.raw[].file' "$r"); do
+          [ "$(sha256sum "$w/results/preprod/$f" | cut -d' ' -f1)" = "$(jq -r --arg f "$f" '.raw[] | select(.file == $f) | .sha256' "$r")" ]
+        done
+        [ "$(find "$w/results/preprod" -type f | wc -l)" -eq 5 ]
+        [ "$(cd "$in" && sha256sum -- * | sort)" = "$inputs_before" ]
+        [ "$(jq '.observations.continuity_rows' "$r")" -eq 183 ] && [ "$(jq '.observations.alive_rows' "$r")" -eq 182 ]
+        # the same inputs give the same files
+        again=$(sums)
+        bash scripts/archive-duration.sh preprod
+        [ "$(sums)" = "$again" ]
+        # the report takes what was published: the cell reads the duration, the raw copies are not read as results
+        cp -r "$w/results" "$w/report-results"
+        jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes", "fits") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$w/report-results/pending.json"
+        { for n in preprod mainnet; do for k in "" 'curve ' 'fits ' 'derivations '; do printf '<!-- report:begin %s%s -->\n<!-- report:end %s%s -->\n' "$k" "$n" "$k" "$n"; done; done; } >"$w/page.md"
+        bash scripts/report.sh --results "$w/report-results" --page "$w/page.md"
+        grep -F '| Archive index | 3.0 h [^preprod-archive-index-sync] |' "$w/page.md" >/dev/null
+        grep -F '[^preprod-archive-index-sync]: slot 5000, block ' "$w/page.md" >/dev/null
+        echo "ok   archive-duration publishes the duration the scanner recorded, the four files it read, and nothing else"
+        # the duration is the difference of the two times, not the seconds field of the summary: a summary whose seconds differ publishes the difference
+        good_inputs; summary_with '.seconds = 14400'
+        bash scripts/archive-duration.sh preprod
+        jq -e '.duration_s == 10800.5 and .duration_h == 3.0' "$r" >/dev/null
+        echo "ok   archive-duration publishes finished minus started, whatever the seconds field of the summary says"
+
+        # a gap of exactly 300 s between two rows, and a process still alive at the last row, are accepted
+        good_inputs
+        sed -i '5,8d' "$in/continuity.tsv"
+        sed -i '/\t0\t5000$/d' "$in/continuity.tsv"
+        bash scripts/archive-duration.sh preprod
+        jq -e '.observations.max_gap_s == 300 and .duration_s == 10800.5' "$r" >/dev/null
+        echo "ok   archive-duration accepts rows 300 s apart and a process still alive at the last row"
+        # a row at the very second the summary was written counts as seen alive at it
+        good_inputs; summary_with '.finished_utc = "2026-12-09T05:00:03Z" | .seconds = 10802.75'
+        sed -i '/^2026-12-09T05:0[0-9]:[0-9][0-9]Z\t4242\t777\t[01]/{/^2026-12-09T05:00:03Z/!d}' "$in/continuity.tsv"
+        [ "$(tail -n 1 "$in/continuity.tsv" | cut -f1)" = 2026-12-09T05:00:03Z ]
+        bash scripts/archive-duration.sh preprod
+        jq -e '.duration_s == 10802.75 and .observations.last_utc == "2026-12-09T05:00:03Z"' "$r" >/dev/null
+        echo "ok   archive-duration accepts a process last seen alive at the second its summary was written"
+
+        # the summary
+        good_inputs; rm "$in/scan-summary.json"
+        refused "summary: scan-summary.json is missing or is not a JSON object" "a missing summary"
+        good_inputs; printf '{' >"$in/scan-summary.json"
+        refused "summary: scan-summary.json is missing or is not a JSON object" "a summary that is not JSON"
+        good_inputs; summary_with '.reached_tip = false'
+        refused "summary: the scan did not reach the tip" "a scan that stopped short of the tip"
+        good_inputs; summary_with 'del(.reached_tip)'
+        refused "summary: the scan did not reach the tip" "a summary that does not say the tip was reached"
+        good_inputs; summary_with '.invocations = 2'; rm "$in/invocations.tsv"
+        refused "summary: invocations is not 1" "a summary of two invocations with no invocation record"
+        good_inputs; summary_with '.invocations = 2'; printf '%s\tresumed\n' "$(ts $((base + 7200)))" >>"$in/invocations.tsv"
+        refused "summary: invocations is not 1" "a summary of two invocations with a record of two"
+        good_inputs; summary_with 'del(.invocations)'
+        refused "summary: invocations is not 1" "a summary with no invocation count"
+        good_inputs; summary_with '.started_utc = "2026-12-09 02:00:00"'
+        refused "summary: started_utc is not an RFC 3339 UTC time" "a start that is not an RFC 3339 time"
+        good_inputs; summary_with '.started_utc = "2026-13-09T02:00:00Z"'
+        refused "summary: started_utc is not an RFC 3339 UTC time" "a start in the thirteenth month"
+        good_inputs; summary_with '.started_utc = "2026-02-30T02:00:00Z"'
+        refused "summary: started_utc is not an RFC 3339 UTC time" "a start on a day that does not exist"
+        good_inputs; summary_with '.finished_utc = "2026-12-09T05:00:00+01:00"'
+        refused "summary: finished_utc is not an RFC 3339 UTC time" "an end that names an offset"
+        good_inputs
+        jq --arg x "2026-12-09T02:00:00Z\$(touch $w/executed)" '.finished_utc = $x' "$in/scan-summary.json" >"$w/summary.new"
+        mv "$w/summary.new" "$in/scan-summary.json"
+        refused "summary: finished_utc is not an RFC 3339 UTC time" "an end that carries a command"
+        good_inputs; summary_with '.finished_utc = .started_utc'
+        refused "summary: finished_utc is not after started_utc" "an end equal to the start"
+        good_inputs; summary_with '.finished_utc = "2026-12-09T01:00:00Z"'
+        refused "summary: finished_utc is not after started_utc" "an end before the start"
+        good_inputs; summary_with '.seconds = 0'
+        refused "summary: seconds is not positive" "a summary of zero seconds"
+        good_inputs; summary_with 'del(.seconds)'
+        refused "summary: seconds is not positive" "a summary without seconds"
+        good_inputs; summary_with 'del(.last)'
+        refused "summary: last is not a chain point" "a summary without its last point"
+        good_inputs; summary_with '.last.block_hash = "abc"'
+        refused "summary: last is not a chain point" "a last point whose hash is not 64 hexadecimal digits"
+        good_inputs; summary_with '.last.slot = "5000"'
+        refused "summary: last is not a chain point" "a last point whose slot is text"
+
+        # the invocation record
+        good_inputs; rm "$in/invocations.tsv"
+        refused "invocations: invocations.tsv is missing" "no invocation record"
+        good_inputs; : >"$in/invocations.tsv"
+        refused "invocations: invocations.tsv does not hold exactly one line" "an empty invocation record"
+        good_inputs; printf '%s\tfresh\n' "$(ts $((base + 7200)))" >>"$in/invocations.tsv"
+        refused "invocations: invocations.tsv does not hold exactly one line" "two lines in the invocation record against a summary of one"
+        good_inputs; printf '%s\tresumed\n' "$(ts "$base")" >"$in/invocations.tsv"
+        refused "invocations: the launch is not fresh" "a resumed launch"
+        good_inputs; printf '%s\tfreshly\n' "$(ts "$base")" >"$in/invocations.tsv"
+        refused "invocations: the launch is not fresh" "a launch of another kind"
+        good_inputs; printf '%s\tfresh\textra\n' "$(ts "$base")" >"$in/invocations.tsv"
+        refused "invocations: the launch is not fresh" "a launch line with a third field"
+
+        # the run record
+        good_inputs; sed -i '/^scanner_pid=/d' "$in/run.env"
+        refused "run.env: scanner_pid is missing or is not an integer" "a run record without a process"
+        good_inputs; sed -i 's/^scanner_pid=.*/scanner_pid=abc/' "$in/run.env"
+        refused "run.env: scanner_pid is missing or is not an integer" "a process that is not a number"
+        good_inputs; sed -i '/^proc_start=/d' "$in/run.env"
+        refused "run.env: proc_start is missing or is not an integer" "a run record without a process start"
+        good_inputs; sed -i 's/^proc_start=.*/proc_start=7x7/' "$in/run.env"
+        refused "run.env: proc_start is missing or is not an integer" "a process start that is not a number"
+
+        # the observations of the process
+        good_inputs; rm "$in/continuity.tsv"
+        refused "continuity: continuity.tsv is missing" "no observations"
+        good_inputs; sed -i '1s/.*/utc\tpid\talive\tslot/' "$in/continuity.tsv"
+        refused "continuity: the header is not utc, pid, proc_start, alive, slot" "another header"
+        good_inputs; sed -i '3s/\t-$//' "$in/continuity.tsv"
+        refused "continuity: a row is malformed" "a row of four fields"
+        good_inputs; sed -i '3s/^[^\t]*/not-a-time/' "$in/continuity.tsv"
+        refused "continuity: a row is malformed" "a row without a time"
+        good_inputs; awk -F'\t' -v OFS='\t' -v bad="2026-12-09T02:01:03Z\$(touch $w/executed)" 'NR == 3 { $1 = bad } { print }' "$in/continuity.tsv" >"$w/cont.new"; mv "$w/cont.new" "$in/continuity.tsv"
+        refused "continuity: a row is malformed" "a row whose time carries a command"
+        good_inputs; awk -F'\t' -v OFS='\t' -v bad="2026-12-09T02:01:03Z\`touch $w/executed\`" 'NR == 3 { $1 = bad } { print }' "$in/continuity.tsv" >"$w/cont.new"; mv "$w/cont.new" "$in/continuity.tsv"
+        refused "continuity: a row is malformed" "a row whose time carries a quoted command"
+        good_inputs; sed -i '3s/\t1\t-$/\t2\t-/' "$in/continuity.tsv"
+        refused "continuity: a row is malformed" "a row whose liveness is neither 0 nor 1"
+        good_inputs; sed -i '3s/\t4242\t/\t4243\t/' "$in/continuity.tsv"
+        refused "continuity: a row names another process" "a row of another process"
+        good_inputs; sed -i '3s/\t777\t/\t778\t/' "$in/continuity.tsv"
+        refused "continuity: a row names another process" "a row of the same number started at another time"
+        good_inputs; { cont_lines 1p; cont_lines 3p; cont_lines 2p; cont_lines '4,$p'; } >"$w/cont.new"; mv "$w/cont.new" "$in/continuity.tsv"
+        refused "continuity: the rows are out of order" "two rows swapped"
+        good_inputs; { cont_lines 1p; printf '%s\t4242\t777\t0\t-\n' "$(ts $((base + 3)))"; } >"$w/cont.new"; mv "$w/cont.new" "$in/continuity.tsv"
+        refused "continuity: the process is never seen alive" "one row of a process that was not alive"
+        good_inputs; sed -i '2,$s/\t1\t-$/\t0\t-/' "$in/continuity.tsv"
+        refused "continuity: the process is never seen alive" "rows that never see the process alive"
+        good_inputs; sed -i '2,$d' "$in/continuity.tsv"
+        refused "continuity: the process is never seen alive" "a record with a header and no row"
+        good_inputs; summary_with '.started_utc = "2026-12-09T02:00:10.000000000Z"'
+        refused "continuity: the first row is not within 300 s after started_utc" "a first row before the start"
+        good_inputs; sed -i '2,6d' "$in/continuity.tsv"
+        refused "continuity: the first row is not within 300 s after started_utc" "a first row more than 300 s after the start"
+        good_inputs; summary_with '.started_utc = "2026-12-09T00:00:00.250000000Z" | .finished_utc = "2026-12-09T00:30:00.750000000Z"'
+        refused "continuity: the first row is not within 300 s after started_utc" "a summary written before the launch"
+        good_inputs; summary_with '.started_utc = "2026-12-09T02:00:02.250000000Z" | .finished_utc = "2026-12-09T02:00:02.750000000Z" | .seconds = 0.5'
+        refused "continuity: finished_utc is before the first row" "a summary written before the first observation"
+        good_inputs; sed -i '5,9d' "$in/continuity.tsv"
+        refused "continuity: two rows are more than 300 s apart" "a gap of 360 s"
+        good_inputs; sed -i '5,8d' "$in/continuity.tsv"; sed -i '5s/^[^\t]*/2026-12-09T02:07:04Z/' "$in/continuity.tsv"
+        refused "continuity: two rows are more than 300 s apart" "a gap of 301 s"
+        good_inputs; sed -i '40s/\t1\t-$/\t0\t-/' "$in/continuity.tsv"
+        refused "continuity: the process is seen alive after it was seen gone" "a process seen alive again after it was seen gone"
+        good_inputs; sed -i '/^2026-12-09T05:0[0-9]/d' "$in/continuity.tsv"
+        refused "continuity: the process is not seen alive at or after finished_utc" "no observation of the process after its summary was written"
+        echo "ok   recipes-archive-duration"
         )
         echo "recipes-on-fixtures: all fixture cases behave as stated"
       '';

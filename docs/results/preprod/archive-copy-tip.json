@@ -1,0 +1,29 @@
+{
+  "chain_point": {
+    "block_hash": "6edeb4ad3a88a773af1a49ae1b4ef722e1d8737e265a2ad80da32c7ed53212d2",
+    "slot": 141115485
+  },
+  "copy_of": "/srv/prod-hot/lockness-sizing/preprod/archive-final/db",
+  "db_bytes": 45648,
+  "directory_bytes": 4173479596,
+  "engine_log_bytes": 2388721,
+  "entries": {
+    "filtered": 8,
+    "live": 0
+  },
+  "hardware": "sizing-host",
+  "network": "preprod",
+  "part": "archive-copy",
+  "raw": [
+    {
+      "file": "archive-sizes.txt",
+      "sha256": "12fedd2e2a022ac1a65cfcaaa57816a8389ecd771a758b90dff040e1e564746e"
+    },
+    {
+      "file": "archive-db-original-reading.txt",
+      "sha256": "e68b031d8450b6bcd35aa93db81f5db9ab637fcdc80c772ec0d5eb1436223148"
+    }
+  ],
+  "recipe": "archive-sizes preprod",
+  "status": "measured"
+}

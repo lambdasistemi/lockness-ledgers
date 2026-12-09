@@ -1,0 +1,52 @@
+{
+    "chain_point": {
+        "block_hash": "6edeb4ad3a88a773af1a49ae1b4ef722e1d8737e265a2ad80da32c7ed53212d2",
+        "slot": 141115485
+    },
+    "columns": [
+        {
+            "entries": 8038997,
+            "key_bytes": 257247904,
+            "name": "tx_index",
+            "value_bytes": 361754865
+        },
+        {
+            "entries": 5507919,
+            "key_bytes": 44063352,
+            "name": "blocks",
+            "value_bytes": 512236467
+        },
+        {
+            "entries": 22390323,
+            "key_bytes": 806051628,
+            "name": "spent_by",
+            "value_bytes": 716490336
+        },
+        {
+            "entries": 28099050,
+            "key_bytes": 2277431448,
+            "name": "asset_txs",
+            "value_bytes": 0
+        },
+        {
+            "entries": 8,
+            "key_bytes": 256,
+            "name": "filtered",
+            "value_bytes": 45392
+        },
+        {
+            "entries": 0,
+            "key_bytes": 0,
+            "name": "live",
+            "value_bytes": 0
+        },
+        {
+            "entries": 2161,
+            "key_bytes": 17288,
+            "name": "rollback",
+            "value_bytes": 2371433
+        }
+    ],
+    "directory_bytes": 3131157064,
+    "network": "preprod"
+}
