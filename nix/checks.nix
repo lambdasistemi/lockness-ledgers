@@ -1442,6 +1442,12 @@ let
         bash scripts/sync-summary.sh preview
         jq -e '.status == "measured" and .duration_s == 600 and (has("pending_reason") | not) and (has("phases") | not)' "$w/results/preview/address-tree-sync.json" >/dev/null
         echo "ok   sync-summary: a sync with exactly one start of the service publishes its time"
+        # no start recorded anywhere: a ready row still publishes no time
+        rm -f "$pv/sync.log"
+        grep -v '^start_utc=' "$pv/run.env" >"$pv/run.env.new" && mv "$pv/run.env.new" "$pv/run.env"
+        bash scripts/sync-summary.sh preview
+        jq -e '(has("duration_s") | not) and .pending_reason == "no start record; phase times not measured" and ([.phases[].status] | unique) == ["pending (no start record; phase times not measured)"] and .observations.service_starts == 0' "$w/results/preview/address-tree-sync.json" >/dev/null
+        echo "ok   sync-summary: with no start recorded in the log or the run record, a ready row publishes no time"
 
         # the point of the first ready sample after a restart: its own sample, else the retained listing, else nothing
         { start_line '2026-12-08 19:09:21.591023055'; start_line '2026-12-09 01:29:22.500000000'; } >"$b/sync.log"

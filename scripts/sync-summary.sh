@@ -74,22 +74,24 @@ raw_list() {
 }
 
 
-# A sync that was started more than once over the same database publishes no phase time and no readiness time:
-# the log, the run record and the restart samples are searched for a second start of the service, and any evidence
-# of one puts the run here. The restore, replay and readiness cells read exactly
-# "pending (sync restarted; phase times not measured)"; the stop and the restart as the run record states them, and
-# the point of the first sample that read ready, are published as observations. A sync with exactly one start of
-# the service takes the path below. The log is read once, by one pass, for the lines that show a start of the
-# service; the service itself is not read.
+# Phase times and the readiness time are published only for a sync with exactly one recorded start of the service:
+# the starts are counted in the log and in the run record (its first start and each restart), and a stop, a restart
+# or a file of restart samples counts as a second start. With more than one start the restore, replay and readiness
+# cells read exactly "pending (sync restarted; phase times not measured)"; with none recorded they read exactly
+# "pending (no start record; phase times not measured)". The stop and the restart as the run record states them, the
+# number of starts and the point of the first sample that read ready are published as observations. The log is read
+# once, by one pass, for the lines that show a start of the service; the service itself is not read.
 starts=0
 if [[ -s $base/sync.log ]]; then
   starts=$(awk -v out="$stage/address-tree-starts.log" '/Starting up Cardano UTxO CSMT client/ { n++; print > out } END { print n + 0 }' "$base/sync.log")
 fi
-restart_evidence=0
-grep -qE '^(stopped_utc|restart_utc|restart_pid)=' "$run_env" && restart_evidence=1
-[[ -s $base/samples-restart.tsv ]] && restart_evidence=1
-(( starts > 1 )) && restart_evidence=1
-if [[ $restart_evidence == 1 ]]; then
+recorded=$(grep -cE '^(start_utc|restart_utc)=' "$run_env" || true)
+(( recorded > starts )) && starts=$recorded
+if grep -qE '^(stopped_utc|restart_utc|restart_pid)=' "$run_env" || [[ -s $base/samples-restart.tsv ]]; then
+  (( starts > 1 )) || starts=2
+fi
+if (( starts != 1 )); then
+  if (( starts == 0 )); then pending_reason="no start record; phase times not measured"; else pending_reason="sync restarted; phase times not measured"; fi
   raw_files=(address-tree-run.env address-tree-samples.tsv)
   [[ ! -s $stage/address-tree-starts.log ]] || raw_files+=(address-tree-starts.log)
   stopped=$(sed -n 's/^stopped_utc=\([^ ]*\).*/\1/p' "$run_env" | head -n 1)
@@ -138,11 +140,11 @@ if [[ $restart_evidence == 1 ]]; then
   result=$(jq -n \
     --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" --arg source "$point_source" --argjson raw "$raw_json" \
     --argjson point "$point" --argjson service "$service" --argjson r "$point_row" --argjson starts "$starts" \
-    --arg stopped "$stopped" --arg stop_end "$stop_end" --arg restarted "$restarted" --argjson restart_samples "$([[ -s $base/samples-restart.tsv ]] && echo true || echo false)" '
-    "pending (sync restarted; phase times not measured)" as $pending
+    --arg pending_reason "$pending_reason" --arg stopped "$stopped" --arg stop_end "$stop_end" --arg restarted "$restarted" --argjson restart_samples "$([[ -s $base/samples-restart.tsv ]] && echo true || echo false)" '
+    "pending (\($pending_reason))" as $pending
     | {recipe: "sync-summary \($network)", network: $network, part: "address-tree", status: "measured",
        chain_point: $point, chain_point_source: $source, raw: $raw, hardware: $hardware, service: $service, started_utc: $start,
-       pending_reason: "sync restarted; phase times not measured",
+       pending_reason: $pending_reason,
        phases: [{name: "restore", status: $pending}, {name: "replay", status: $pending}, {name: "readiness", status: $pending}],
        observations: ({service_starts: $starts}
          + (if $stopped != "" then {stopped_utc: $stopped, stop_ended_utc: $stop_end} else {} end)
