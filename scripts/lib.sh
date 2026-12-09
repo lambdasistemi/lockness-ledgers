@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Shared by the recipes. Sourced, never run.
 #
-# Environment: SIZING_ROOT (default /srv/prod-hot/lockness-sizing, where the
+# Environment: ARCHIVE_DIR (default archive, a plain name: the archive directory under
+# <SIZING_ROOT>/<network>/), SIZING_ROOT (default /srv/prod-hot/lockness-sizing, where the
 # runs keep their data), RESULTS_DIR (default docs/results, where results are
 # written), CARDANO_ROOT (default /srv/prod-hot/cardano, read only), API_URL
 # (default: the API port of the run's recorded launch on the loopback address).
@@ -114,4 +115,11 @@ publish() {
     mv -f "$dir/.$f.$tmp" "$dir/$f"
     echo "$recipe: wrote $dir/$f" >&2
   done
+}
+
+# the directory of the archive of a network: <root>/<network>/<ARCHIVE_DIR>, a plain name (default archive)
+archive_dir() {
+  local name=${ARCHIVE_DIR:-archive}
+  [[ $name =~ ^[a-z][a-z0-9-]*$ ]] || die "ARCHIVE_DIR $name is not a plain lowercase directory name"
+  echo "$root/$1/$name"
 }

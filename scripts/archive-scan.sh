@@ -34,7 +34,7 @@ if [[ $# -ge 2 ]]; then
   from=(--from-slot "$2" --from-hash "$3")
 fi
 
-data=$root/$network/archive
+data=$(archive_dir "$network")
 mkdir -p "$data"
 min_free_gb=${MIN_FREE_GB:-30}
 floor_bytes=$((min_free_gb * 1024 * 1024 * 1024))
