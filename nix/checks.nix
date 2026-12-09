@@ -71,7 +71,7 @@ let
 
     # The strict build is the `site` package this check depends on.
     docs = {
-      runtimeInputs = [ pkgs.coreutils pkgs.gnugrep ];
+      runtimeInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.gawk ];
       text = ''
         site=${site}
         test -s "$site/sizing/index.html"
@@ -79,7 +79,31 @@ let
           echo "docs: the sizing page is not reachable from the front page navigation" >&2
           exit 1
         fi
-        echo "docs: site built strictly, sizing page present and linked"
+
+        # The devnet page is reachable from the navigation and names the
+        # revision of the devnet harness that cabal.project pins.
+        if [ ! -s "$site/devnet/index.html" ]; then
+          echo "docs: the devnet page is missing from the site" >&2
+          exit 1
+        fi
+        if ! grep -q 'devnet/' "$site/index.html"; then
+          echo "docs: the devnet page is not reachable from the front page navigation" >&2
+          exit 1
+        fi
+        revision=$(awk '
+          /^source-repository-package/ { block = 0 }
+          /location:.*cardano-node-clients/ { block = 1 }
+          block && $1 == "tag:" { print $2; exit }
+        ' cabal.project)
+        if ! [[ $revision =~ ^[0-9a-f]{40}$ ]]; then
+          echo "docs: cabal.project pins no cardano-node-clients revision" >&2
+          exit 1
+        fi
+        if ! grep -q "$revision" "$site/devnet/index.html"; then
+          echo "docs: the devnet page does not name the harness revision $revision" >&2
+          exit 1
+        fi
+        echo "docs: site built strictly, sizing and devnet pages present and linked, harness revision $revision named"
       '';
     };
 
@@ -1920,7 +1944,7 @@ let
   apps = builtins.mapAttrs mkApp scripts;
 in
 let
-  haskellSources = "app src test";
+  haskellSources = "app src test test-devnet";
 
   lintCheck = name: tools: command:
     pkgs.runCommand name { nativeBuildInputs = tools; } ''
