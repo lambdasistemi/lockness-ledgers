@@ -1700,6 +1700,11 @@ let
         bash scripts/archive-duration.sh preprod
         [ "$(sums)" = "$again" ]
         echo "ok   archive-duration publishes the duration the scanner recorded, the four files it read, and nothing else"
+        # the duration is the difference of the two times, not the seconds field of the summary: a summary whose seconds differ publishes the difference
+        good_inputs; summary_with '.seconds = 14400'
+        bash scripts/archive-duration.sh preprod
+        jq -e '.duration_s == 10800.5 and .duration_h == 3.0' "$r" >/dev/null
+        echo "ok   archive-duration publishes finished minus started, whatever the seconds field of the summary says"
 
         # a gap of exactly 300 s between two rows, and a process still alive at the last row, are accepted
         good_inputs
