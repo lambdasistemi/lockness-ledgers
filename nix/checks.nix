@@ -556,13 +556,13 @@ let
         t=$work/interrupted
         final_tree "$t"
         rm "$t/preprod/address-tree-estimate.json"
-        jq -n --arg h "$hash_a" '{recipe: "sync-summary preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 100, block_hash: $h}, hardware: "fixture-host", pending_reason: "sync interrupted; phases measured", phases: [{name: "restore", start_utc: "2026-12-08T19:09:22Z", end_utc: "2026-12-09T00:40:58Z", duration_s: 19896}]}' >"$t/preprod/address-tree-sync.json"
+        jq -n --arg h "$hash_a" '{recipe: "sync-summary preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 100, block_hash: $h}, hardware: "fixture-host", pending_reason: "sync restarted; phase times not measured", phases: [{name: "restore", status: "pending (sync restarted; phase times not measured)"}, {name: "replay", status: "pending (sync restarted; phase times not measured)"}, {name: "readiness", status: "pending (sync restarted; phase times not measured)"}], observations: {service_starts: 2}}' >"$t/preprod/address-tree-sync.json"
         jq -n --arg h "$hash_a" '{recipe: "archive-duration preprod", network: "preprod", part: "archive-index", status: "measured", chain_point: {slot: 900, block_hash: $h}, hardware: "fixture-host", pending_reason: "the continuity record has a gap of 420 s"}' >"$t/preprod/archive-index-sync.json"
         bash scripts/report.sh --results "$t" --page "$t/page.md"
-        expect_cell "$t/page.md" preprod "Address tree" 1 "pending (sync interrupted; phases measured)"
+        expect_cell "$t/page.md" preprod "Address tree" 1 "pending (sync restarted; phase times not measured)"
         expect_cell "$t/page.md" preprod "Archive index" 1 "pending (the continuity record has a gap of 420 s)"
-        region "$t/page.md" "preprod" | grep -Fq "2026-12-09T00:40:58Z"
-        echo "ok   an interrupted sync shows its phases and stays pending; a failed continuity stays pending with its reason"
+        region "$t/page.md" "preprod" | grep -F "restore" | grep -Fq "phase times not measured"
+        echo "ok   a restarted sync lists its phases as pending and stays pending; a failed continuity stays pending with its reason"
         echo "report-fixtures: all fixture cases behave as stated"
       '';
     };
@@ -1385,52 +1385,68 @@ let
           echo "ok   $name refused"
         }
 
-        # sync-summary after a restart: the phases are published, the total is not
+        # sync-summary after a restart: a sync started more than once publishes no phase time and no readiness time, and says so; one start publishes them
         b=$w/root/preprod
         printf 'network=preprod\nstart_utc=2026-12-08T19:09:21Z\nstart_epoch=1796756961\nimage=ghcr.io/example/fixture:abc id=sha256:fixture\ncommand=docker run fixture\npid=4242\nproc_start=777\nstopped_utc=2026-12-09T01:14:34Z reason=host memory pressure; replay done 00:40:56Z; resumes from db\nend_utc=2026-12-09T01:15:33Z\nrestart_utc=2026-12-09T01:29:15Z\nrestart_pid=4343 restart_proc_start=888\n' >"$b/run.env"
         printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\n2026-12-08T19:09:21Z\t0\t100\t100\t10\t-\t-\t1000\t196\t{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}\n2026-12-09T01:14:28Z\t21907\t5000\t5000\t900\t-\t-\t5000\t175\t-\n' >"$b/samples.tsv"
         printf 'utc\telapsed_s\trss_kb\tcpu_ticks\tdb_bytes\tavail_gb\tready\tlast_block_point\n2026-12-09T01:29:15Z\t0\t207720\t324\t5377706749\t120\t-\t-\n2026-12-09T01:30:15Z\t60\t2344868\t11273\t2310775939\t113\t{"processedSlot":90,"ready":false,"slotsBehind":10,"tipSlot":100}\t%s@90\n2026-12-09T01:31:35Z\t140\t2400000\t12000\t2310775940\t113\t{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}\t%s@100\n2026-12-09T01:32:35Z\t200\t2400100\t12100\t2310775941\t113\t{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}\t%s@101\n' "$hash_c" "$hash_d" "$hash_e" >"$b/samples-restart.tsv"
-        cat >"$b/sync.log" <<'LOG'
-        [2026-12-08 19:09:21.591023055] Starting up Cardano UTxO CSMT client...
-        [2026-12-08 19:09:21.685075866] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=Synced
-        [2026-12-08 19:09:22.685363336] blocks=1 utxos=1 blk/s=1 utxo/s=1 tip=N/A phase=Restoring
-        [2026-12-08 19:09:23.685363336] blocks=9 utxos=9 blk/s=1 utxo/s=1 tip=N/A phase=Restoring
-        [2026-12-09 00:40:58.784431583] blocks=99 utxos=99 blk/s=1 utxo/s=1 tip=N/A phase=Following
-        [2026-12-09 01:29:22.500000000] Starting up Cardano UTxO CSMT client...
-        [2026-12-09 01:29:22.890305213] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=N/A
-        [2026-12-09 01:29:23.890689522] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=Restoring
-        [2026-12-09 01:31:03.517789724] blocks=9 utxos=9 blk/s=1 utxo/s=1 tip=N/A phase=Following
-        [2026-12-09 01:31:30.099973647] blocks=9 utxos=9 blk/s=1 utxo/s=1 tip=N/A phase=Synced
-        LOG
+        start_line() { printf '[%s] Starting up Cardano UTxO CSMT client...\n' "$1"; }
+        filler() { printf '[%s] blocks=1 utxos=1 blk/s=1 utxo/s=1 tip=N/A phase=Restoring\n' "$1"; }
+        { start_line '2026-12-08 19:09:21.591023055'; filler '2026-12-08 19:09:22.685363336'; start_line '2026-12-09 01:29:22.500000000'; filler '2026-12-09 01:29:23.890689522'; } >"$b/sync.log"
+        cp "$b/sync.log" "$w/sync.log.keep"
+        cp "$b/run.env" "$w/run.env.keep"
+        cp "$b/samples-restart.tsv" "$w/restart.keep"
         bash scripts/sync-summary.sh preprod
         r=$w/results/preprod/address-tree-sync.json
         jq -e --arg h "$hash_d" '
           .status == "measured" and .part == "address-tree" and .hardware == "fixture-host" and (has("duration_s") | not)
-          and .pending_reason == "sync interrupted; phases measured"
-          and ([.phases[].name] == ["restore", "stop", "restart", "replay", "first-ready"])
-          and (.phases[0] | .start_utc == "2026-12-08T19:09:22Z" and .end_utc == "2026-12-09T00:40:58Z" and .duration_s == 19896)
-          and (.phases[1] | .start_utc == "2026-12-09T01:14:34Z" and .end_utc == "2026-12-09T01:15:33Z" and .duration_s == 59)
-          and (.phases[2] | .start_utc == "2026-12-09T01:29:15Z" and .end_utc == "2026-12-09T01:29:23Z" and .duration_s == 8)
-          and (.phases[3] | .start_utc == "2026-12-09T01:29:23Z" and .end_utc == "2026-12-09T01:31:03Z" and .duration_s == 100)
-          and (.phases[4] | .start_utc == "2026-12-09T01:29:15Z" and .end_utc == "2026-12-09T01:31:35Z" and .duration_s == 140 and .chain_point == {slot: 100, block_hash: $h})
+          and .pending_reason == "sync restarted; phase times not measured"
+          and .phases == [{name: "restore", status: "pending (sync restarted; phase times not measured)"}, {name: "replay", status: "pending (sync restarted; phase times not measured)"}, {name: "readiness", status: "pending (sync restarted; phase times not measured)"}]
+          and .observations == {service_starts: 2, stopped_utc: "2026-12-09T01:14:34Z", stop_ended_utc: "2026-12-09T01:15:33Z", restarted_utc: "2026-12-09T01:29:15Z", first_ready_utc: "2026-12-09T01:31:35Z", first_ready_processed_slot: 100}
           and .chain_point == {slot: 100, block_hash: $h}' "$r" >/dev/null
         for f in $(jq -r '.raw[].file' "$r"); do
           [ "$(jq -r --arg f "$f" '.raw[] | select(.file == $f) | .sha256' "$r")" = "$(sha256sum "$w/results/preprod/$f" | cut -d' ' -f1)" ]
         done
-        [ "$(jq '[.raw[].file] | sort' -c "$r")" = '["address-tree-phases.log","address-tree-run.env","address-tree-samples-restart.tsv","address-tree-samples.tsv"]' ]
-        [ "$(wc -l <"$w/results/preprod/address-tree-phases.log")" -eq 9 ]
-        echo "ok   sync-summary publishes the phases of an interrupted sync and no total, without reading the service"
-        cp "$b/run.env" "$w/run.env.keep"
-        grep -v '^restart_utc=' "$w/run.env.keep" >"$b/run.env"
-        refuses sync-summary-restart-samples-without-a-recorded-restart bash scripts/sync-summary.sh preprod
-        cp "$w/run.env.keep" "$b/run.env"
-        cp "$b/sync.log" "$w/sync.log.keep"
-        grep -v '2026-12-09 01:31:03' "$w/sync.log.keep" >"$b/sync.log"
+        [ "$(jq '[.raw[].file] | sort' -c "$r")" = '["address-tree-run.env","address-tree-samples-restart.tsv","address-tree-samples.tsv","address-tree-starts.log"]' ]
+        [ "$(wc -l <"$w/results/preprod/address-tree-starts.log")" -eq 2 ]
+        echo "ok   sync-summary: two starts of the service publish no phase time and no readiness time, without reading the service"
+
+        # three starts
+        { start_line '2026-12-08 19:09:21.591023055'; filler '2026-12-08 19:09:22.685363336'; start_line '2026-12-09 01:29:22.500000000'; filler '2026-12-09 01:29:23.890689522'; start_line '2026-12-09 02:00:00.100000000'; } >"$b/sync.log"
         bash scripts/sync-summary.sh preprod
-        jq -e '(.phases[0] | .name == "restore" and .duration_s == 19896) and (.phases[3] | .name == "replay" and .status == "pending (sync restarted; phase time not measured)" and (has("end_utc") | not) and (has("duration_s") | not)) and (has("duration_s") | not)' "$r" >/dev/null
-        echo "ok   sync-summary publishes a replay it never saw end as pending, not as a time"
-        cp "$w/sync.log.keep" "$b/sync.log"
-        cp "$b/samples-restart.tsv" "$w/restart.keep"
+        jq -e '.observations.service_starts == 3 and (has("duration_s") | not) and ([.phases[].status] | unique) == ["pending (sync restarted; phase times not measured)"] and ([.phases[] | keys[]] | unique) == ["name", "status"]' "$r" >/dev/null
+        [ "$(wc -l <"$w/results/preprod/address-tree-starts.log")" -eq 3 ]
+        echo "ok   sync-summary: three starts publish no phase time either"
+
+        # a second start in the log alone, with no marker in the run record and no restart samples
+        printf 'network=preprod\nstart_utc=2026-12-08T19:09:21Z\nimage=ghcr.io/example/fixture:abc id=sha256:fixture\ncommand=docker run fixture\npid=4242\nproc_start=777\n' >"$b/run.env"
+        mv "$b/samples-restart.tsv" "$w/restart.moved"
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n2026-12-08T19:09:21Z\t0\t100\t100\t10\t-\t-\t1000\t196\t{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}\t%s@10\n2026-12-08T22:00:00Z\t10000\t200\t200\t10\t-\t-\t1000\t196\t{"processedSlot":50,"ready":true,"slotsBehind":0,"tipSlot":50}\t%s@50\n' "$hash_c" "$hash_c" >"$b/samples.tsv"
+        bash scripts/sync-summary.sh preprod
+        jq -e --arg h "$hash_c" '(has("duration_s") | not) and .pending_reason == "sync restarted; phase times not measured" and .chain_point == {slot: 50, block_hash: $h} and .observations == {service_starts: 3}' "$r" >/dev/null
+        echo "ok   sync-summary: a second start seen only in the log, with the first run already ready, publishes no total"
+
+        # a restart recorded in the run record and no sample of the restarted process
+        cp "$w/run.env.keep" "$b/run.env"
+        { start_line '2026-12-08 19:09:21.591023055'; } >"$b/sync.log"
+        bash scripts/sync-summary.sh preprod
+        jq -e '(has("duration_s") | not) and .pending_reason == "sync restarted; phase times not measured" and .observations.stopped_utc == "2026-12-09T01:14:34Z" and (.observations | has("first_ready_utc") | not)' "$r" >/dev/null
+        echo "ok   sync-summary: a restart recorded in the run record puts the run here whatever else is missing"
+
+        # exactly one start of the service: the time is published
+        pv=$w/root/preview
+        mkdir -p "$pv"
+        printf 'network=preview\nstart_utc=2026-12-08T19:09:21Z\nimage=ghcr.io/example/fixture:abc id=sha256:fixture\ncommand=docker run fixture\npid=4242\nproc_start=777\n' >"$pv/run.env"
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n2026-12-08T19:09:21Z\t0\t100\t100\t10\t-\t-\t1000\t196\t{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}\t%s@10\n2026-12-08T19:19:21Z\t600\t200\t200\t10\t-\t-\t1000\t196\t{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}\t%s@100\n' "$hash_c" "$hash_d" >"$pv/samples.tsv"
+        start_line '2026-12-08 19:09:21.591023055' >"$pv/sync.log"
+        bash scripts/sync-summary.sh preview
+        jq -e '.status == "measured" and .duration_s == 600 and (has("pending_reason") | not) and (has("phases") | not)' "$w/results/preview/address-tree-sync.json" >/dev/null
+        echo "ok   sync-summary: a sync with exactly one start of the service publishes its time"
+
+        # the point of the first ready sample after a restart: its own sample, else the retained listing, else nothing
+        { start_line '2026-12-08 19:09:21.591023055'; start_line '2026-12-09 01:29:22.500000000'; } >"$b/sync.log"
+        cp "$w/restart.keep" "$b/samples-restart.tsv"
+        cp "$w/run.env.keep" "$b/run.env"
         sed -i "s/$hash_d@100/-/" "$b/samples-restart.tsv"
         refuses sync-summary-first-ready-without-its-point bash scripts/sync-summary.sh preprod
         jq -n --arg d "$hash_d" '[{blockHash: $d, merkleRoot: $d, slotNo: 100}]' >"$b/merkle-roots-20261209T013927Z.json"
@@ -1439,51 +1455,6 @@ let
         echo "ok   sync-summary takes the first-ready point from the retained listing when its sample carries none"
         cp "$w/restart.keep" "$b/samples-restart.tsv"
         rm -f "$b/merkle-roots-20261209T013927Z.json"
-
-        # a phase of the first process ends at a line of the first process: when it never logged the end, the phase is not completed
-        grep -v '2026-12-09 00:40:58' "$w/sync.log.keep" >"$b/sync.log"
-        bash scripts/sync-summary.sh preprod
-        jq -e '
-          (.phases[0] | .name == "restore" and .status == "pending (sync restarted; phase time not measured)" and (has("end_utc") | not) and (has("duration_s") | not))
-          and (.phases[3] | .name == "replay" and .end_utc == "2026-12-09T01:31:03Z" and .duration_s == 100)
-          and (has("duration_s") | not) and .pending_reason == "sync interrupted; phases measured"' "$r" >/dev/null
-        cp "$w/sync.log.keep" "$b/sync.log"
-        echo "ok   sync-summary never ends a phase of the first process at a line of the restarted one"
-
-        # three processes: the phase seen from one process to its end has its bounds, the one cut by a restart is pending
-        {
-          printf '[2026-12-08 19:09:21.000000000] Starting up Cardano UTxO CSMT client...\n'
-          grep 'phase=' "$w/sync.log.keep" | sed -n '1,4p'
-          printf '[2026-12-09 01:29:22.500000000] Starting up Cardano UTxO CSMT client...\n[2026-12-09 01:29:22.890305213] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=N/A\n[2026-12-09 01:29:23.890689522] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=Restoring\n'
-          printf '[2026-12-09 02:00:00.100000000] Starting up Cardano UTxO CSMT client...\n[2026-12-09 02:00:00.200000000] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=N/A\n[2026-12-09 02:00:01.300000000] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=Restoring\n[2026-12-09 02:02:00.400000000] blocks=9 utxos=9 blk/s=1 utxo/s=1 tip=N/A phase=Following\n'
-        } >"$b/sync.log"
-        bash scripts/sync-summary.sh preprod
-        jq -e '
-          ([.phases[].name] == ["restore", "stop", "restart", "replay", "replay-2", "first-ready"])
-          and (.phases[0] | .duration_s == 19896)
-          and (.phases[3] | .status == "pending (sync restarted; phase time not measured)" and (has("duration_s") | not))
-          and (.phases[4] | .start_utc == "2026-12-09T02:00:01Z" and .end_utc == "2026-12-09T02:02:00Z" and .duration_s == 119)
-          and (has("duration_s") | not)' "$r" >/dev/null
-        cp "$w/sync.log.keep" "$b/sync.log"
-        echo "ok   sync-summary with three processes: a phase inside one process has its bounds, a phase cut by a restart is pending"
-
-        # a restart recorded in the run, whatever else is missing, never takes the path that publishes a total
-        r=$w/results/preprod/address-tree-sync.json
-        cp "$b/samples.tsv" "$w/samples.first"
-        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n2026-12-08T19:09:21Z\t0\t100\t100\t10\t-\t-\t1000\t196\t{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}\t%s@10\n2026-12-08T22:00:00Z\t10000\t200\t200\t10\t-\t-\t1000\t196\t{"processedSlot":50,"ready":true,"slotsBehind":0,"tipSlot":50}\t%s@50\n' "$hash_c" "$hash_c" >"$b/samples.tsv"
-        mv "$b/samples-restart.tsv" "$w/samples-restart.moved"
-        bash scripts/sync-summary.sh preprod
-        jq -e --arg h "$hash_c" '.status == "measured" and (has("duration_s") | not) and (.pending_reason | test("restart samples missing")) and .chain_point == {slot: 50, block_hash: $h}' "$r" >/dev/null
-        echo "ok   sync-summary: a restart with no restart samples publishes no total and says so"
-        grep -v '^restart_utc=\|^restart_pid=\|^stopped_utc=\|^end_utc=' "$w/run.env.keep" >"$b/run.env"
-        printf '[2026-12-08 19:09:21.000000000] Starting up Cardano UTxO CSMT client...\n' >"$w/sync.two"
-        cat "$w/sync.log.keep" >>"$w/sync.two"; printf '[2026-12-09 01:29:22.000000000] Starting up Cardano UTxO CSMT client...\n' >>"$w/sync.two"
-        cp "$w/sync.two" "$b/sync.log"
-        refuses sync-summary-second-start-without-a-recorded-stop bash scripts/sync-summary.sh preprod
-        cp "$w/run.env.keep" "$b/run.env"
-        cp "$w/sync.log.keep" "$b/sync.log"
-        mv "$w/samples-restart.moved" "$b/samples-restart.tsv"
-        cp "$w/samples.first" "$b/samples.tsv"
 
         # a file another process appends to is read once: copied, hashed and computed from the copy; an append after the copy changes nothing
         shim=$w/shim
@@ -1498,17 +1469,16 @@ let
         chmod +x "$shim/cp"
         sha_restart=$(sha256sum "$b/samples-restart.tsv" | cut -d' ' -f1)
         PATH="$shim:$PATH" APPEND_TO="$b/samples-restart.tsv" APPEND_LINE=$(printf '2026-12-09T01:33:35Z\t260\t1\t1\t1\t1\t{"processedSlot":200,"ready":true}\t%s@200' "$hash_e") bash scripts/sync-summary.sh preprod
-        r=$w/results/preprod/address-tree-sync.json
         jq -e --arg h "$hash_d" --arg sha "$sha_restart" '.chain_point == {slot: 100, block_hash: $h} and (.raw[] | select(.file == "address-tree-samples-restart.tsv") | .sha256 == $sha)' "$r" >/dev/null
         [ "$(sha256sum "$b/samples-restart.tsv" | cut -d' ' -f1)" != "$sha_restart" ]
         [ "$(sha256sum "$w/results/preprod/address-tree-samples-restart.tsv" | cut -d' ' -f1)" = "$sha_restart" ]
+        cp "$w/restart.keep" "$b/samples-restart.tsv"
         echo "ok   sync-summary reads the restart samples once: a line appended after the copy changes neither the result nor its hash"
         jq -n --arg e "$hash_e" '[{blockHash: $e, merkleRoot: $e, slotNo: 100}]' >"$b/merkle-roots-20261209T013927Z.json"
         if bash scripts/sync-summary.sh preprod 2>"$w/err"; then echo "FAIL sync-summary took one of two different hashes of a slot" >&2; exit 1; fi
         grep -qF "$hash_d" "$w/err" && grep -qF "$hash_e" "$w/err"
         rm -f "$b/merkle-roots-20261209T013927Z.json"
         echo "ok   sync-summary refuses two sources that name one slot with different block hashes, naming both"
-
 
         # address-sync-estimate: the throughput of each era applied to the changes still to come in that era
         m=$w/root/mainnet

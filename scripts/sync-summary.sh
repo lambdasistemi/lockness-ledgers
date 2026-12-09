@@ -74,83 +74,43 @@ raw_list() {
 }
 
 
-# A sync that was stopped and started again over the same database has no total: any evidence of a restart (a stop
-# or restart recorded in run.env, a second start in the log, a file of restart samples) puts the run here. The
-# phases are published as measured, each bounded by observations of one process: a phase of the first process
-# ends at a log line before the recorded stop, or it is `not completed before the stop`; a phase of the restarted
-# process starts and ends at lines after the restart. The service is not read.
-# The log is read once, by one pass: the lines where the phase changes are kept verbatim and the starts of the
-# service are counted; nothing else of the log is used, and it is not read again.
+# A sync that was started more than once over the same database publishes no phase time and no readiness time:
+# the log, the run record and the restart samples are searched for a second start of the service, and any evidence
+# of one puts the run here. The restore, replay and readiness cells read exactly
+# "pending (sync restarted; phase times not measured)"; the stop and the restart as the run record states them, and
+# the point of the first sample that read ready, are published as observations. A sync with exactly one start of
+# the service takes the path below. The log is read once, by one pass, for the lines that show a start of the
+# service; the service itself is not read.
 starts=0
 if [[ -s $base/sync.log ]]; then
-  starts=$(awk -v out="$stage/address-tree-phases.log" '
-    /Starting up Cardano UTxO CSMT client/ { n++; print > out }
-    /phase=/ { p = $0; sub(/.*phase=/, "", p); if (p != last) { print > out; last = p } }
-    END { print n + 0 }' "$base/sync.log")
+  starts=$(awk -v out="$stage/address-tree-starts.log" '/Starting up Cardano UTxO CSMT client/ { n++; print > out } END { print n + 0 }' "$base/sync.log")
 fi
 restart_evidence=0
 grep -qE '^(stopped_utc|restart_utc|restart_pid)=' "$run_env" && restart_evidence=1
 [[ -s $base/samples-restart.tsv ]] && restart_evidence=1
 (( starts > 1 )) && restart_evidence=1
 if [[ $restart_evidence == 1 ]]; then
-  [[ -s $base/sync.log ]] || die "a restart is recorded and $base/sync.log is missing"
+  raw_files=(address-tree-run.env address-tree-samples.tsv)
+  [[ ! -s $stage/address-tree-starts.log ]] || raw_files+=(address-tree-starts.log)
   stopped=$(sed -n 's/^stopped_utc=\([^ ]*\).*/\1/p' "$run_env" | head -n 1)
   stop_end=$(sed -n 's/^end_utc=//p' "$run_env" | head -n 1)
   restarted=$(sed -n 's/^restart_utc=//p' "$run_env" | head -n 1)
-  [[ -n $stopped && -n $stop_end && -n $restarted ]] ||
-    die "$base/run.env records no stop, end and restart although a restart is evidenced"
-  raw_files=(address-tree-run.env address-tree-samples.tsv)
-  [[ -s $stage/address-tree-phases.log ]] || die "$base/sync.log records no phase"
-  raw_files+=(address-tree-phases.log)
-  # <utc>\t<phase>\t<process> of each change, the time cut to the second; the process counts the starts of the service before the line
-  changes=$(awk '
-    /Starting up Cardano UTxO CSMT client/ { proc++; next }
-    /phase=/ { t = substr($1, 2) "T" substr($2, 1, 8) "Z"; p = $0; sub(/.*phase=/, "", p); print t "\t" p "\t" proc + 0 }' "$stage/address-tree-phases.log")
-  # each stay in Restoring up to the next Following: <n>\t<start>\t<end>\t<bounded|pending>; it is bounded only when both lines belong to one process
-  stays=$(awk -F'\t' '
-    function emit(state) { n++; printf "%d\t%s\t%s\t%s\n", n, s, e, state }
-    $2 == "Restoring" { if (open) { e = "-"; emit("pending") } s = $1; sp = $3; open = 1; next }
-    $2 == "Following" && open { e = $1; emit(($3 == sp) ? "bounded" : "pending"); open = 0 }
-    END { if (open) { e = "-"; emit("pending") } }' <<<"$changes")
-  [[ -n $stays ]] || die "$base/sync.log shows no restore phase"
-  pending_text="pending (sync restarted; phase time not measured)"
-  stay_phase() {  # <name> <n>: the phase of a stay, with its own bounds or exactly the pending text
-    local line state s e
-    line=$(awk -F'\t' -v n="$2" '$1 == n' <<<"$stays")
-    [[ -n $line ]] || { jq -n --arg name "$1" --arg t "$pending_text" '{name: $name, status: $t}'; return; }
-    IFS=$'\t' read -r _ s e state <<<"$line"
-    if [[ $state == bounded ]]; then phase "$1" "$s" "$e"; else jq -n --arg name "$1" --arg t "$pending_text" '{name: $name, status: $t}'; fi
-  }
-  secs() { date -u -d "$1" +%s; }
-  phase() {  # <name> <start> <end> [extra json]
-    local extra=${4:-}
-    [[ -n $extra ]] || extra='{}'
-    jq -n --arg name "$1" --arg s "$2" --arg e "$3" --argjson d "$(($(secs "$3") - $(secs "$2")))" --argjson extra "$extra" \
-      '{name: $name, start_utc: $s, end_utc: $e, duration_s: $d} + $extra'
-  }
-  phase_list=("$(stay_phase restore 1)")
-  phase_list+=("$(phase stop "$stopped" "$stop_end")")
   if [[ -s $base/samples-restart.tsv ]]; then
     cp "$base/samples-restart.tsv" "$stage/address-tree-samples-restart.tsv"
     raw_files+=(address-tree-samples-restart.tsv)
-    rrows=$(jq -Rs '
+    point_row=$(jq -Rs '
       def n: try tonumber catch null;
       split("\n")[1:] | map(select(length > 0) | split("\t")) | map({
         utc: .[0], elapsed_s: (.[1] | n), db_bytes: (.[4] | n),
-        ready: (try (.[6] | fromjson) catch null), last_block_point: (.[7] // "-")})' "$stage/address-tree-samples-restart.tsv")
-    ready_row=$(jq -c 'map(select(.ready.ready == true)) | first // empty' <<<"$rrows")
-    [[ -n $ready_row ]] || die "no sample after the restart reads ready"
-    slot=$(jq -e '.ready.processedSlot | numbers' <<<"$ready_row") || die "the first ready sample carries no processed slot"
-    point_row=$ready_row
-    reason="sync interrupted; phases measured"
+        ready: (try (.[6] | fromjson) catch null), last_block_point: (.[7] // "-")})
+      | map(select(.ready.ready == true)) | first // empty' -c "$stage/address-tree-samples-restart.tsv")
+    [[ -n $point_row ]] || die "no sample after the restart reads ready"
   else
     # no sample of the restarted process: the point is the last of the first process
-    rrows=$rows
     point_row=$(jq -c 'map(select((.ready.processedSlot | type) == "number")) | last // empty' <<<"$rows")
-    [[ -n $point_row ]] || die "a restart is recorded, there are no restart samples and no sample of the first run with a processed slot"
-    slot=$(jq -e '.ready.processedSlot | numbers' <<<"$point_row")
-    reason="sync interrupted; restart samples missing; phases of the first process measured"
+    [[ -n $point_row ]] || die "a restart is evidenced, there are no restart samples and no sample of the first run with a processed slot"
   fi
+  slot=$(jq -e '.ready.processedSlot | numbers' <<<"$point_row") || die "the sample that gives the point carries no processed slot"
   point=$(jq -ce --argjson s "$slot" '
     .last_block_point | capture("^(?<block_hash>[0-9a-f]{64})@(?<slot>[0-9]+)$") | .slot |= tonumber | select(.slot == $s)' \
     <<<"$point_row" 2>/dev/null || true)
@@ -174,28 +134,24 @@ if [[ $restart_evidence == 1 ]]; then
   fi
   [[ ! -s $stage/address-tree-merkle-roots.json ]] || raw_files+=(address-tree-merkle-roots.json)
   [[ -n $point ]] || die "the sample at slot $slot records no block hash for that slot and no retained listing holds it"
-  if [[ -s $base/samples-restart.tsv ]]; then
-    ready_utc=$(jq -r '.utc' <<<"$ready_row")
-    replay_start=$(awk -F'\t' '$1 == 2 { print $2 }' <<<"$stays")
-    [[ -z $replay_start ]] || phase_list+=("$(phase restart "$restarted" "$replay_start")")
-    phase_list+=("$(stay_phase replay 2)")
-    mapfile -t later < <(awk -F'\t' '$1 > 2 { print $1 }' <<<"$stays")
-    for n in "${later[@]}"; do phase_list+=("$(stay_phase "replay-$((n - 1))" "$n")"); done
-    phase_list+=("$(phase first-ready "$restarted" "$ready_utc" "$(jq -n --argjson p "$point" --argjson s "$slot" '{processed_slot: $s, chain_point: $p}')")")
-  fi
-  phases=$(printf '%s\n' "${phase_list[@]}" | jq -s .)
   raw_json=$(raw_list)
   result=$(jq -n \
-    --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" --arg source "$point_source" --arg reason "$reason" --argjson raw "$raw_json" \
-    --argjson point "$point" --argjson service "$service" --argjson phases "$phases" --argjson r "$point_row" '
-    {recipe: "sync-summary \($network)", network: $network, part: "address-tree", status: "measured",
-     chain_point: $point, chain_point_source: $source, raw: $raw, hardware: $hardware, service: $service, started_utc: $start,
-     pending_reason: $reason, phases: $phases}
-    + (if ($r.ready.ready == true) then {ready_utc: $r.utc, ready_processed_slot: $r.ready.processedSlot} else {} end)
+    --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" --arg source "$point_source" --argjson raw "$raw_json" \
+    --argjson point "$point" --argjson service "$service" --argjson r "$point_row" --argjson starts "$starts" \
+    --arg stopped "$stopped" --arg stop_end "$stop_end" --arg restarted "$restarted" --argjson restart_samples "$([[ -s $base/samples-restart.tsv ]] && echo true || echo false)" '
+    "pending (sync restarted; phase times not measured)" as $pending
+    | {recipe: "sync-summary \($network)", network: $network, part: "address-tree", status: "measured",
+       chain_point: $point, chain_point_source: $source, raw: $raw, hardware: $hardware, service: $service, started_utc: $start,
+       pending_reason: "sync restarted; phase times not measured",
+       phases: [{name: "restore", status: $pending}, {name: "replay", status: $pending}, {name: "readiness", status: $pending}],
+       observations: ({service_starts: $starts}
+         + (if $stopped != "" then {stopped_utc: $stopped, stop_ended_utc: $stop_end} else {} end)
+         + (if $restarted != "" then {restarted_utc: $restarted} else {} end)
+         + (if $restart_samples and $r.ready.ready == true then {first_ready_utc: $r.utc, first_ready_processed_slot: $r.ready.processedSlot} else {} end))}
     + (if ($r.db_bytes | type) == "number" then {db_bytes: $r.db_bytes} else {} end)')
   jq -S . <<<"$result" >"$stage/address-tree-sync.json"
   publish "$network" "$stage" "${raw_files[@]}" address-tree-sync.json
-  rm -f "$results/$network/address-tree-block-listing.raw"
+  rm -f "$results/$network/address-tree-block-listing.raw" "$results/$network/address-tree-phases.log"
   [[ -s $stage/address-tree-merkle-roots.json ]] || rm -f "$results/$network/address-tree-merkle-roots.json"
   exit 0
 fi
