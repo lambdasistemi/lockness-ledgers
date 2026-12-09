@@ -29,6 +29,9 @@
       flake = false;
     };
     lintNixpkgs.url = "github:NixOS/nixpkgs/647e5c14cbd5067f44ac86b74f014962df460840";
+
+    # The node the devnet runs, at the release the devnet library is built for.
+    cardano-node.url = "github:IntersectMBO/cardano-node/11.0.1";
   };
 
   outputs =
@@ -39,6 +42,7 @@
     , iohkNix
     , CHaP
     , lintNixpkgs
+    , cardano-node
     , ...
     }:
     let
@@ -141,8 +145,14 @@
       };
       components = strictProject.hsPkgs.lockness-services.components;
 
+      # The genesis the devnet library ships, from the revision cabal.project pins.
+      devnetGenesis = pkgs.runCommand "devnet-genesis" { } ''
+        cp -r ${strictProject.hsPkgs.cardano-node-clients.src}/e2e-test/genesis $out
+      '';
+
       checks = import ./nix/checks.nix {
-        inherit pkgs site components lintPkgs;
+        inherit pkgs site components lintPkgs devnetGenesis;
+        cardanoNode = cardano-node.packages.${system}.cardano-node;
         haskellChecks = strictProject.hsPkgs.lockness-services.checks;
         src = self;
       };

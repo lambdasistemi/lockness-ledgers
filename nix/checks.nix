@@ -1,4 +1,4 @@
-{ pkgs, site, src, components, lintPkgs, haskellChecks }:
+{ pkgs, site, src, components, lintPkgs, haskellChecks, devnetGenesis, cardanoNode }:
 let
   # A static HTTP server standing in for the sync service of the fixtures; in
   # "moving" mode every /metrics answer reports a later block.
@@ -1941,7 +1941,18 @@ let
       touch $out
     '';
 
-  apps = builtins.mapAttrs mkApp scripts;
+  # The devnet test starts a node and runs for about a minute: it is an app run by its own
+  # job, not a check that a store hit could skip.
+  apps = builtins.mapAttrs mkApp scripts
+    // {
+      devnet = mkApp "devnet" {
+        runtimeInputs = [ cardanoNode components.tests.devnet-tests ];
+        text = ''
+          export E2E_GENESIS_DIR=${devnetGenesis}
+          devnet-tests
+        '';
+      };
+    };
 in
 let
   haskellSources = "app src test test-devnet";

@@ -47,6 +47,15 @@ jobs:
       - name: Run the check
         run: nix build -L .#checks.x86_64-linux.${{ matrix.check }}
 
+  devnet:
+    name: Devnet test
+    needs: build-gate
+    runs-on: nixos
+    steps:
+      - uses: actions/checkout@v6
+      - name: Start a devnet node and follow it to its tip
+        run: nix run --quiet .#devnet
+
   dev-shell:
     name: Dev shell regenerates the report
     needs: build-gate
@@ -69,7 +78,7 @@ jobs:
   site:
     name: Site
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [checks, dev-shell, dev-shell-build]
+    needs: [checks, devnet, dev-shell, dev-shell-build]
     runs-on: nixos
     steps:
       - uses: actions/checkout@v6
