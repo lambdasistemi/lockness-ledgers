@@ -554,12 +554,12 @@ let
         t=$work/interrupted
         final_tree "$t"
         jq -n --arg h "$hash_a" '{recipe: "sync-summary preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 100, block_hash: $h}, hardware: "fixture-host", pending_reason: "sync restarted; phase times not measured", phases: [{name: "restore", status: "pending (sync restarted; phase times not measured)"}, {name: "replay", status: "pending (sync restarted; phase times not measured)"}, {name: "readiness", status: "pending (sync restarted; phase times not measured)"}], observations: {service_starts: 2}}' >"$t/preprod/address-tree-sync.json"
-        jq -n --arg h "$hash_a" '{recipe: "archive-duration preprod", network: "preprod", part: "archive-index", status: "measured", chain_point: {slot: 900, block_hash: $h}, hardware: "fixture-host", pending_reason: "the continuity record has a gap of 420 s"}' >"$t/preprod/archive-index-sync.json"
+        jq -n --arg h "$hash_a" '{recipe: "archive-scan preprod", network: "preprod", part: "archive-index", status: "measured", chain_point: {slot: 900, block_hash: $h}, hardware: "fixture-host", pending_reason: "initial-scan time published separately"}' >"$t/preprod/archive-index-sync.json"
         bash scripts/report.sh --results "$t" --page "$t/page.md"
         expect_cell "$t/page.md" preprod "Address tree" 1 "pending (sync restarted; phase times not measured)"
-        expect_cell "$t/page.md" preprod "Archive index" 1 "pending (the continuity record has a gap of 420 s)"
+        expect_cell "$t/page.md" preprod "Archive index" 1 "pending (initial-scan time published separately)"
         region "$t/page.md" "preprod" | grep -F "restore" | grep -Fq "phase times not measured"
-        echo "ok   a restarted sync lists its phases as pending and stays pending; a failed continuity stays pending with its reason"
+        echo "ok   a restarted sync lists its phases as pending and stays pending; the archive scan time stays pending as published separately"
         echo "report-fixtures: all fixture cases behave as stated"
       '';
     };
@@ -1485,76 +1485,6 @@ let
         grep -qF "$hash_d" "$w/err" && grep -qF "$hash_e" "$w/err"
         rm -f "$b/merkle-roots-20261209T013927Z.json"
         echo "ok   sync-summary refuses two sources that name one slot with different block hashes, naming both"
-
-        # archive-duration: a time only when the run files prove one process from launch to summary
-        a=$w/root/preprod/archive-final
-        mkdir -p "$a"
-        printf 'scanner_pid=100\nproc_start=200\nstart_utc=2026-12-09T02:34:51Z\ncommand=scan\n' >"$a/run.env"
-        printf '2026-12-09T02:34:47Z\tfresh\n' >"$a/invocations.tsv"
-        jq -n --arg h "$hash_d" '{network: "preprod", reached_tip: true, last: {slot: 900, block_hash: $h}, live_outputs: 12, blocks: 9}' >"$a/scan-summary.json"
-        touch -d '2026-12-09T02:40:55Z' "$a/scan-summary.json"
-        cont() {  # <utc> <pid> <start> <alive> <slot>
-          printf '%s\t%s\t%s\t%s\t%s\n' "$@" >>"$a/continuity.tsv"
-        }
-        good_continuity() {
-          printf 'utc\tpid\tproc_start\talive\tslot\n' >"$a/continuity.tsv"
-          cont 2026-12-09T02:34:51Z 100 200 1 -
-          cont 2026-12-09T02:35:51Z 100 200 1 300
-          cont 2026-12-09T02:36:51Z 100 200 1 500
-          cont 2026-12-09T02:37:51Z 100 200 1 700
-          cont 2026-12-09T02:38:51Z 100 200 1 800
-          cont 2026-12-09T02:39:51Z 100 200 1 850
-          cont 2026-12-09T02:40:51Z 100 200 1 900
-          cont 2026-12-09T02:41:51Z 100 200 0 900
-        }
-        pending_with() {  # <name> <regular expression the reason must match>
-          env ARCHIVE_DIR=archive-final bash scripts/archive-duration.sh preprod
-          jq -e --arg re "$2" '.status == "measured" and (has("duration_s") | not) and (.pending_reason | test($re))' "$w/results/preprod/archive-index-sync.json" >/dev/null ||
-            { echo "FAIL $1: $(jq -c '[.duration_s, .pending_reason]' "$w/results/preprod/archive-index-sync.json")" >&2; exit 1; }
-          echo "ok   archive-duration $1: no time, reason named"
-        }
-        good_continuity
-        env ARCHIVE_DIR=archive-final bash scripts/archive-duration.sh preprod
-        r=$w/results/preprod/archive-index-sync.json
-        jq -e --arg h "$hash_d" '.status == "measured" and .part == "archive-index" and .hardware == "fixture-host" and .chain_point == {slot: 900, block_hash: $h} and .live_outputs == 12 and .duration_s == 364 and .duration_resolution_s == 60 and .summary_mtime_utc == "2026-12-09T02:40:55Z" and (has("pending_reason") | not)' "$r" >/dev/null
-        for f in run.env continuity.tsv scan-summary.json invocations.tsv; do
-          [ "$(jq -r --arg f "archive-index-$f" '.raw[] | select(.file == $f) | .sha256' "$r")" = "$(sha256sum "$a/$f" | cut -d' ' -f1)" ]
-        done
-        echo "ok   archive-duration publishes the time of one process from launch to summary, with its evidence"
-        # the record is read once: a row appended after the copy changes neither the time nor the recorded hash
-        sha_cont=$(sha256sum "$a/continuity.tsv" | cut -d' ' -f1)
-        cp "$a/continuity.tsv" "$w/continuity.keep"
-        PATH="$shim:$PATH" APPEND_TO="$a/continuity.tsv" APPEND_LINE=$(printf '2026-12-09T02:42:51Z\t999\t999\t1\t900') env ARCHIVE_DIR=archive-final bash scripts/archive-duration.sh preprod
-        jq -e --arg sha "$sha_cont" '.duration_s == 364 and (.raw[] | select(.file == "archive-index-continuity.tsv") | .sha256 == $sha)' "$r" >/dev/null
-        [ "$(sha256sum "$a/continuity.tsv" | cut -d' ' -f1)" != "$sha_cont" ]
-        cp "$w/continuity.keep" "$a/continuity.tsv"
-        echo "ok   archive-duration reads the continuity record once: a row appended after the copy changes nothing"
-        good_continuity; sed -i 's/^\(2026-12-09T02:37:51Z\)\t100/\1\t101/' "$a/continuity.tsv"
-        pending_with "a row of another pid" 'pid'
-        good_continuity; sed -i 's/^\(2026-12-09T02:37:51Z\t100\)\t200/\1\t201/' "$a/continuity.tsv"
-        pending_with "a row of another start time" 'start time'
-        good_continuity; sed -i '/02:36:51Z/d;/02:37:51Z/d;/02:38:51Z/d;/02:39:51Z/d;/02:40:51Z/d' "$a/continuity.tsv"
-        pending_with "a gap of more than five minutes" 'gap'
-        good_continuity; sed -i '/02:34:51Z/d;/02:35:51Z/d;/02:36:51Z/d;/02:37:51Z/d;/02:38:51Z/d;/02:39:51Z/d' "$a/continuity.tsv"
-        pending_with "no observation near the launch" 'launch'
-        good_continuity; touch -d '2026-12-09T02:41:51Z' "$a/scan-summary.json"
-        pending_with "a summary written at the first dead observation" 'summary'
-        touch -d '2026-12-09T02:40:55Z' "$a/scan-summary.json"
-        good_continuity; jq '.last.slot = 899' "$a/scan-summary.json" >"$w/s.json"
-        cp "$a/scan-summary.json" "$w/s.keep"; cp "$w/s.json" "$a/scan-summary.json"; touch -d '2026-12-09T02:40:55Z' "$a/scan-summary.json"
-        pending_with "a summary that ends before the last live slot" 'end'
-        cp "$w/s.keep" "$a/scan-summary.json"; touch -d '2026-12-09T02:40:55Z' "$a/scan-summary.json"
-        good_continuity; printf '2026-12-09T03:00:00Z\tresumed\n' >>"$a/invocations.tsv"
-        pending_with "a record of a resumed run" 'resumed'
-        printf '2026-12-09T02:34:47Z\tfresh\n' >"$a/invocations.tsv"
-        rm -f "$a/continuity.tsv"
-        pending_with "no continuity record" 'continuity'
-        good_continuity
-        mv "$a/scan-summary.json" "$w/s.moved"
-        refuses archive-duration-without-a-summary env ARCHIVE_DIR=archive-final bash scripts/archive-duration.sh preprod
-        mv "$w/s.moved" "$a/scan-summary.json"; touch -d '2026-12-09T02:40:55Z' "$a/scan-summary.json"
-        refuses archive-duration-invalid-network env ARCHIVE_DIR=archive-final bash scripts/archive-duration.sh ../preprod
-        refuses archive-duration-path-like-directory env ARCHIVE_DIR=../archive-final bash scripts/archive-duration.sh preprod
 
         # retained-curve: a block of the stream holds the changes of one slot; outputs created and spent inside one interval cancel
         c=$w/root/preprod/archive
