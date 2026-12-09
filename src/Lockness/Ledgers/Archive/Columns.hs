@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE RankNTypes #-}
 
@@ -28,6 +29,9 @@ module Lockness.Ledgers.Archive.Columns
     , archiveFamilies
     , withArchive
     , withArchiveMeta
+    , ColumnSize (..)
+    , ArchiveSizes (..)
+    , archiveSizes
     , Meta (..)
 
       -- * Rows
@@ -81,14 +85,22 @@ import Data.GADT.Compare
     )
 import Data.Type.Equality ((:~:) (Refl))
 import Data.Word (Word32, Word64)
+import Database.KV.Cursor
+    ( Cursor
+    , Entry (..)
+    , firstEntry
+    , lastEntry
+    , nextEntry
+    )
 import Database.KV.Database (mkColumns)
 import Database.KV.RocksDB (mkRocksDBDatabase)
 import Database.KV.Transaction
     ( Codecs (..)
     , KV
-    , RunTransaction
+    , RunTransaction (..)
     , Transaction
     , fromPairList
+    , iterating
     , newRunTransaction
     )
 import Database.RocksDB (Config (..), withDBCF)
@@ -493,3 +505,73 @@ withArchiveMeta path action =
                     (mkColumns (RocksDB.columnFamilies db) archiveCodecs)
                 )
         action runner (Meta (RocksDB.get db) (RocksDB.put db))
+
+-- | How many entries a column holds and how many bytes their keys and values take.
+data ColumnSize = ColumnSize
+    { csName :: String
+    , csEntries :: Word64
+    , csKeyBytes :: Word64
+    , csValueBytes :: Word64
+    }
+    deriving stock (Eq, Show)
+
+-- | The size of every column of an archive and the newest block it holds.
+data ArchiveSizes = ArchiveSizes
+    { asColumns :: [ColumnSize]
+    , asNewest :: Maybe BlockPoint
+    }
+    deriving stock (Eq, Show)
+
+{- | Measure the columns of the archive at a path by reading every entry.
+The bytes are those of the encoded keys and values, before the database
+compresses them.
+-}
+archiveSizes :: FilePath -> IO ArchiveSizes
+archiveSizes path =
+    withArchive path $ \runner -> runTransaction runner $ do
+        columns <-
+            sequence
+                [ measureColumn "tx_index" TxIndexCol txIdPrism txLocationPrism
+                , measureColumn "blocks" BlocksCol slotPrism blockRowPrism
+                , measureColumn "spent_by" SpentByCol outputRefPrism txIdPrism
+                , measureColumn "asset_txs" AssetTxsCol assetTxKeyPrism unitPrism
+                , measureColumn "filtered" FilteredCol txIdPrism filteredPrism
+                , measureColumn "live" LiveCol outputRefPrism bytesPrism
+                , measureColumn "rollback" RollbackCol slotPrism rollbackPointPrism
+                ]
+        newest <- iterating BlocksCol lastEntry
+        pure
+            ArchiveSizes
+                { asColumns = columns
+                , asNewest =
+                    ( \Entry{entryKey = slot, entryValue = row} ->
+                        BlockPoint slot (brHash row)
+                    )
+                        <$> newest
+                }
+
+measureColumn
+    :: forall k v cf op
+     . String
+    -> Cols (KV k v)
+    -> Prism' ByteString k
+    -> Prism' ByteString v
+    -> ArchiveTx cf op ColumnSize
+measureColumn name column keyCodec valueCodec =
+    iterating column (firstEntry >>= go 0 0 0)
+  where
+    go
+        :: Word64
+        -> Word64
+        -> Word64
+        -> Maybe (Entry (KV k v))
+        -> Cursor (ArchiveTx cf op) (KV k v) ColumnSize
+    go !n !keys !values = \case
+        Nothing -> pure (ColumnSize name n keys values)
+        Just Entry{entryKey = key, entryValue = value} ->
+            nextEntry
+                >>= go
+                    (n + 1)
+                    (keys + size (review keyCodec key))
+                    (values + size (review valueCodec value))
+    size = fromIntegral . BS.length

@@ -64,11 +64,11 @@ library
     , cardano-node-clients:block-indexer
     , chain-follower
     , containers
+    , directory
     , contra-tracer
     , data-default-class
     , dependent-map
     , dependent-sum
-    , directory
     , filepath
     , lens
     , microlens
@@ -96,6 +96,7 @@ executable archive-scan
     , base16-bytestring
     , bytestring
     , containers
+    , directory
     , filepath
     , lockness-ledgers
     , optparse-applicative

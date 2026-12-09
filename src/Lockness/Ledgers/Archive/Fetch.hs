@@ -29,7 +29,7 @@ import Control.Exception (evaluate)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Word (Word64)
-import Database.KV.Cursor (Entry (..), nextEntry, seekKey)
+import Database.KV.Cursor (Entry (..), lastEntry, nextEntry, seekKey)
 import Database.KV.Transaction (RunTransaction (..), iterating, query)
 import GHC.Clock (getMonotonicTime)
 import Lockness.Ledgers.Archive.Columns
@@ -60,6 +60,10 @@ data ArchiveReader = ArchiveReader
     , readSpentBy :: OutputRef -> IO (Maybe TxId)
     , readAssetsOfPolicy :: ByteString -> IO [AssetTxKey]
     -- ^ Every asset movement of a policy, in key order.
+    , readTxIdAtOrAfter :: TxId -> IO (Maybe TxId)
+    -- ^ The first indexed transaction identifier that is not below a key.
+    , readNewestPoint :: IO (Maybe BlockPoint)
+    -- ^ The newest block the archive holds.
     }
 
 -- | Read the archive through a way of running transactions on it.
@@ -76,6 +80,17 @@ archiveReader run =
                 ( iterating AssetTxsCol $
                     seekKey (AssetTxKey policy BS.empty 0 (TxId (BS.replicate 32 0)))
                         >>= collect policy
+                )
+        , readTxIdAtOrAfter = \key ->
+            run (iterating TxIndexCol (fmap entryKey <$> seekKey key))
+        , readNewestPoint =
+            run
+                ( iterating BlocksCol $
+                    fmap
+                        ( \Entry{entryKey = slot, entryValue = row} ->
+                            BlockPoint slot (brHash row)
+                        )
+                        <$> lastEntry
                 )
         }
   where

@@ -6,6 +6,7 @@ License     : Apache-2.0
 module Test.FetchSpec (spec) where
 
 import Control.Monad (forM_)
+import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
 import Database.KV.Transaction (insert)
 import Lockness.Ledgers.Archive.Columns
@@ -112,6 +113,19 @@ spec = describe "fetching a transaction by its identifier" $ do
                 (refusalOf <$> fetchTransaction reader node (TxId (etId second)))
                     `shouldReturn` Just (ValidityDiffers (TxId (etId second)))
 
+    it
+        "gives the first indexed identifier at or after a key, nothing after the last, and the newest block"
+        $ withRun
+        $ \_ reader -> do
+            let ids = [etId t | fx <- runFixtures, t <- txsOf fx]
+            readTxIdAtOrAfter reader (TxId (BS.replicate 32 0))
+                `shouldReturn` Just (TxId (minimum ids))
+            readTxIdAtOrAfter reader (TxId (minimum ids))
+                `shouldReturn` Just (TxId (minimum ids))
+            readTxIdAtOrAfter reader (TxId (BS.replicate 32 255))
+                `shouldReturn` Nothing
+            readNewestPoint reader
+                `shouldReturn` Just (rcPoint (located (runFixtures !! 3)))
     it
         "reads the block after the origin when the first block recorded follows nothing"
         $ withTempDirectory

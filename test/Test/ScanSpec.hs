@@ -196,6 +196,29 @@ spec = describe "the archive database" $ do
                         ahRead handle (query SpentByCol (ref input))
                             >>= (`shouldNotBe` Just (txOf t))
 
+    describe "the sizes of the archive"
+        $ it
+            "counts every entry of every column, and the bytes of their keys and values"
+        $ withTempDirectory
+        $ \dir -> do
+            withArchiveHandle (dir </> "db") noFilters 2160 $ \handle ->
+                applyBlocks handle True runFixtures
+            sizes <- archiveSizes (dir </> "db")
+            let column name = [c | c <- asColumns sizes, csName c == name] !! 0
+                allTxs = concatMap txsOf runFixtures
+                spentCount = sum [length (consumed t) | t <- allTxs]
+            csEntries (column "tx_index") `shouldBe` fromIntegral (length allTxs)
+            csKeyBytes (column "tx_index")
+                `shouldBe` 32 * fromIntegral (length allTxs)
+            csEntries (column "blocks") `shouldBe` 4
+            csKeyBytes (column "blocks") `shouldBe` 32
+            csEntries (column "spent_by") `shouldBe` fromIntegral spentCount
+            csKeyBytes (column "spent_by") `shouldBe` 36 * fromIntegral spentCount
+            csValueBytes (column "spent_by")
+                `shouldBe` 32 * fromIntegral spentCount
+            csEntries (column "rollback") `shouldBe` 4
+            csEntries (column "filtered") `shouldBe` 0
+            asNewest sizes `shouldBe` Just (rcPoint (located (runFixtures !! 3)))
     describe "asset transactions"
         $ it
             "files a transaction under every asset in its outputs and, when valid, its mint field"
