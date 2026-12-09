@@ -1179,6 +1179,7 @@ let
         # a stand-in of archive-scan: the answer of each subcommand, or a failure
         sub=$1
         shift
+        [ -z "$FAKE_LOG" ] || printf '%s %s\n' "$sub" "$*" >>"$FAKE_LOG"
         [ -z "$FAKE_MARKER" ] || touch "$FAKE_MARKER"
         [ "$FAKE_MODE" != fail ] || exit 3
         while [ $# -gt 0 ]; do
@@ -1335,9 +1336,19 @@ let
           fi
           grep -qF "elsewhere/db" "$w/err"
         done
+        # the path each recipe hands to the scanner is under the directory named, never the default one
         mkdir -p "$w/root/preprod/archive-final/db"
+        : >"$w/calls"
+        export FAKE_LOG="$w/calls"
         ARCHIVE_DIR=archive-final bash scripts/archive-sizes.sh preprod
+        ARCHIVE_DIR=archive-final bash scripts/archive-fetch-sample.sh preprod 5
+        ARCHIVE_DIR=archive-final bash scripts/lineage-sample.sh preprod "$POLICY"
         ARCHIVE_DIR=archive-final bash scripts/archive-scan.sh preprod
+        unset FAKE_LOG
+        [ "$(wc -l <"$w/calls")" -eq 4 ]
+        [ "$(grep -cF -- "--database $w/root/preprod/archive-final/db" "$w/calls")" -eq 4 ]
+        [ "$(grep -c -- "root/preprod/archive/" "$w/calls")" -eq 0 ]
+        grep -F "scan " "$w/calls" | grep -qF -- "--output-dir $w/root/preprod/archive-final"
         test -s "$w/root/preprod/archive-final/run.env"
         echo "ok   the archive recipes take their directory from ARCHIVE_DIR, a plain name"
         echo "ok   recipes-archive-and-lineage"
@@ -1352,7 +1363,9 @@ let
         API_URL=http://127.0.0.1:1
         UNDO_RATE_PER_S=2
         RATE_SOURCE="fixture rate, cardano-utxo-csmt measured apply rate"
-        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR API_URL UNDO_RATE_PER_S RATE_SOURCE
+        NODE_BYTES=100
+        NODE_BYTES_SOURCE="fixture size of an interior node"
+        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR API_URL UNDO_RATE_PER_S RATE_SOURCE NODE_BYTES NODE_BYTES_SOURCE
         mkdir -p "$w/results/preprod/inputs" "$w/results/mainnet/inputs" "$w/root/preprod" "$w/root/mainnet" "$w/assets"
         jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk", size_bytes: 500000000000}}}' >"$w/results/host.json"
         hx() { printf "$1%.0s" $(seq 1 64); }
@@ -1558,21 +1571,29 @@ let
         bash scripts/retained-curve.sh preprod
         r=$w/results/preprod/retained-points-curve.json
         jq -e --arg h "$hash_c" '
+          def near($want; $tol): . as $got | ($got | length) == ($want | length) and ([range(0; $want | length) | ($got[.] - $want[.]) | fabs < $tol] | all);
           .status == "measured" and .part == "retained-points" and .hardware == "fixture-host" and .chain_point == {slot: 25000, block_hash: $h}
           and .window == {first_slot: 1000, last_slot: 25000, blocks: 25}
-          and .tree == {db_bytes: 2100000, leaves: 11, depth: 4, entry_bytes: 100000, nodes_per_changed_leaf: 5}
+          and .tree.db_bytes == 2100000 and .tree.leaves == 11 and .tree.depth == 4 and .tree.interior_nodes_per_changed_leaf == 4
+          and .tree.bytes_per_node == 100 and (.tree.bytes_per_node_source | length > 0) and ((.tree.bytes_per_leaf - 190909.0909 | fabs) < 0.001)
           and .rates.undo_per_s == 2 and (.rates.source | length > 0)
           and ([.intervals[].name] == ["every-block", "every-10-blocks", "every-hour", "every-epoch"])
           and ([.intervals[] | [.retained_points, .changed_leaves]] == [[25, 9], [3, 5], [7, 7], [5, 3]])
-          and ([.intervals[].storage_bytes_per_day] == [16200000, 9000000, 12600000, 5400000])
+          and ([.intervals[].leaf_bytes_per_day] | near([6185454.5, 3436363.6, 4810909.1, 2061818.2]; 0.5))
+          and ([.intervals[].interior_bytes_per_day] | near([12960, 7200, 10080, 4320]; 0.001))
+          and ([.intervals[] | .storage_bytes_per_day - .leaf_bytes_per_day - .interior_bytes_per_day | fabs] | all(. < 0.001))
           and ((.intervals[0].latency_s["1"] - 0.18 | fabs) < 0.000001) and ((.intervals[0].latency_s["10"] - 1.8 | fabs) < 0.000001)
           and ((.intervals[2].latency_s["1"] - 0.5 | fabs) < 0.000001)
-          and (.estimates | keys | index("storage_bytes_per_day") != null and index("latency_s") != null)
+          and (.estimates | keys | index("interior_bytes_per_day") != null and index("latency_s") != null)
           and (.derivation | length > 0)' "$r" >/dev/null
         [ "$(jq -r '.inputs[] | select(.file == "change-stream.tsv") | .sha256' "$r")" = "$(sha256sum "$c/change-stream.tsv" | cut -d' ' -f1)" ]
         [ -s "$w/assets/retained-curve-preprod.svg" ]
+        mapfile -t series < <(jq -r '.intervals[] | "\(.name) (\(.retained_points) points)"' "$r")
+        [ "''${#series[@]}" -eq 4 ]
+        for s in "''${series[@]}"; do
+          grep -qF -- "$s" "$w/assets/retained-curve-preprod.svg" || { echo "FAIL the plot does not draw the series $s" >&2; exit 1; }
+        done
         [ "$(grep -c '<polyline\|<path' "$w/assets/retained-curve-preprod.svg")" -ge 4 ]
-        grep -q 'every-block' "$w/assets/retained-curve-preprod.svg"
         echo "ok   retained-curve counts each cadence with cancellation inside an interval, and plots all four"
         refuses retained-curve-without-a-rate env UNDO_RATE_PER_S= bash scripts/retained-curve.sh preprod
         refuses retained-curve-invalid-network bash scripts/retained-curve.sh ../preprod
@@ -1607,13 +1628,21 @@ let
           .part == "fits" and .hardware == "fixture-host" and (.chain_point.slot == 25000)
           and ([.targets[].name] == ["measuring host", "small", "medium"])
           and (cfg(["address-tree", "archive-index", "retained-points"]; "every-hour"; 7)
-               | .disk_bytes == 335000000000 and .memory_bytes == 10000000000 and .complete == true
-                 and (.verdicts | map({key: .target, value: .disk}) | from_entries) == {"measuring host": "fits", "small": "exceeds", "medium": "fits"})
+               | .disk_bytes == 335000000000 and .complete == true and has("memory_bytes") == false and .memory_missing == ["archive-index"]
+                 and (.verdicts | map({key: .target, value: .disk}) | from_entries) == {"measuring host": "fits", "small": "exceeds", "medium": "fits"}
+                 and ([.verdicts[].memory] | all(. == "not established: archive-index not measured")))
           and (cfg(["address-tree", "archive-index", "retained-points"]; "every-block"; 30)
                | .disk_bytes == 900000000000 and (.verdicts | map({key: .target, value: .disk}) | from_entries) == {"measuring host": "exceeds", "small": "exceeds", "medium": "exceeds"})
           and (cfg(["address-tree"]; "none"; 0) | .disk_bytes == 100000000000)
           and ([.configurations[] | select(.components | index("asset-tree"))] | length > 0)
-          and ([.configurations[] | select(.components | index("asset-tree")) | .complete == false and (has("disk_bytes") | not) and ([.verdicts[].disk] | unique) == ["not established"]] | all)' "$r" >/dev/null
+          and ([.configurations[] | select(.components | index("asset-tree")) | .complete == false and (has("disk_bytes") | not) and ([.verdicts[].disk] | unique) == ["not established: asset-tree not measured"]] | all)' "$r" >/dev/null
+        # the memory of the archive is measured: the sum of the memory of every component is a total, and it is compared
+        jq '. + {rss_kb: 39062500}' "$p/archive-index-tip.json" >"$w/ai.json" && cp "$w/ai.json" "$p/archive-index-tip.json"
+        bash scripts/fits.sh preprod "$w/sizes.json"
+        jq -e '
+          .configurations[] | select(.components == ["address-tree", "archive-index", "retained-points"] and .retention == {interval: "every-hour", days: 7})
+          | .memory_bytes == 50000000000 and (has("memory_missing") | not)
+            and (.verdicts | map({key: .target, value: .memory}) | from_entries) == {"measuring host": "exceeds", "small": "exceeds", "medium": "fits"}' "$r" >/dev/null
         echo "ok   fits sums the components, flags what exceeds a named size, and never counts a missing component as zero"
         refuses fits-unknown-sizes-file bash scripts/fits.sh preprod "$w/nothing.json"
         refuses fits-invalid-network bash scripts/fits.sh ../preprod "$w/sizes.json"
