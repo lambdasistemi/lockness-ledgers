@@ -1560,7 +1560,7 @@ let
         c=$w/root/preprod/archive
         mkdir -p "$c"
         jq -n '{network: "preprod", source: "fixture era history", epoch_slots: 6000, slot_length_s: 1, eras: [{name: "shelley", start_slot: 0}]}' >"$w/results/preprod/inputs/eras.json"
-        jq -n --arg h "$hash_d" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: 2100000, rss_kb: 2048}' >"$w/results/preprod/address-tree-tip.json"
+        jq -n --arg h "$hash_c" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: 2100000, rss_kb: 2048}' >"$w/results/preprod/address-tree-tip.json"
         out() { printf 'S\t%s#0\n' "$1"; }
         {
           for k in $(seq 1 25); do
@@ -1608,6 +1608,29 @@ let
           and (.derivation | length > 0)' "$r" >/dev/null
         [ "$(jq -r '.inputs[] | select(.file == "change-stream.tsv") | .sha256' "$r")" = "$(sha256sum "$c/change-stream.tsv" | cut -d' ' -f1)" ]
         echo "ok   retained-curve counts each cadence with cancellation inside an interval"
+        # the two big inputs are read once, the copy is kept and named by its hash
+        sha_stream=$(sha256sum "$c/change-stream.tsv" | cut -d' ' -f1)
+        cp "$c/change-stream.tsv" "$w/stream.keep"
+        PATH="$shim:$PATH" APPEND_TO="$c/change-stream.tsv" APPEND_LINE=$(printf 'B\t26000\t%s' "$hash_c") bash scripts/retained-curve.sh preprod
+        jq -e --arg sha "$sha_stream" '.window.last_slot == 25000 and .window.blocks == 25 and (.inputs[] | select(.file == "change-stream.tsv") | .sha256 == $sha)' "$r" >/dev/null
+        [ "$(sha256sum "$c/change-stream.tsv" | cut -d' ' -f1)" != "$sha_stream" ]
+        kept=$(jq -r '.inputs[] | select(.file == "change-stream.tsv") | .snapshot' "$r")
+        [ -s "$kept" ]
+        [ "$(sha256sum "$kept" | cut -d' ' -f1)" = "$sha_stream" ]
+        cp "$w/stream.keep" "$c/change-stream.tsv"
+        echo "ok   retained-curve reads the change stream once: a block appended after the copy changes nothing, and the copy is kept under its hash"
+        # two sources that name one slot name one block
+        cp "$c/block-stats.tsv" "$w/bs.keep0"
+        sed -i "s/^10000\t$hash_c/10000\t$hash_d/" "$c/block-stats.tsv"
+        if bash scripts/retained-curve.sh preprod 2>"$w/err"; then echo "FAIL retained-curve took one of two different hashes of a slot" >&2; exit 1; fi
+        grep -qF "slot 10000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
+        cp "$w/bs.keep0" "$c/block-stats.tsv"
+        cp "$w/results/preprod/address-tree-tip.json" "$w/tip.keep"
+        jq --arg d "$hash_d" '.chain_point.block_hash = $d' "$w/tip.keep" >"$w/results/preprod/address-tree-tip.json"
+        if bash scripts/retained-curve.sh preprod 2>"$w/err"; then echo "FAIL retained-curve took a tip result that disagrees with the statistics" >&2; exit 1; fi
+        grep -qF "slot 25000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
+        cp "$w/tip.keep" "$w/results/preprod/address-tree-tip.json"
+        echo "ok   retained-curve refuses two sources that name one slot with different block hashes, in the stream and at the tip, naming both"
         refuses retained-curve-without-a-rate env UNDO_RATE_PER_S= bash scripts/retained-curve.sh preprod
         refuses retained-curve-invalid-network bash scripts/retained-curve.sh ../preprod
         cp "$c/block-stats.tsv" "$w/bs.keep"; head -n 10 "$w/bs.keep" >"$c/block-stats.tsv"
