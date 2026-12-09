@@ -1575,6 +1575,18 @@ let
           and .depth == 20 and .blocks == 20 and .created == 2 and .created_bytes == 200 and .spent == 2 and .spent_bytes_known == 100 and .spent_size_unknown == 1
           and .operations == 4 and .rollback_s == 2 and (.estimates | has("rollback_s")) and (.derivation | length > 0)' "$r" >/dev/null
         echo "ok   rollback-depth counts both sides of the inverse operations of the last blocks"
+        sha_stream=$(sha256sum "$c/change-stream.tsv" | cut -d' ' -f1)
+        PATH="$shim:$PATH" APPEND_TO="$c/change-stream.tsv" APPEND_LINE=$(printf 'B\t26000\t%s\nS\to5#0' "$hash_c") ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod
+        jq -e --arg sha "$sha_stream" '.chain_point.slot == 25000 and .operations == 4 and (.inputs[0].sha256 == $sha)' "$r" >/dev/null
+        [ -s "$(jq -r '.inputs[0].snapshot' "$r")" ]
+        cp "$w/stream.keep" "$c/change-stream.tsv"
+        echo "ok   rollback-depth reads the change stream once: lines appended after the copy change nothing"
+        cp "$w/results/preprod/address-tree-tip.json" "$w/tip.keep"
+        jq --arg d "$hash_d" '.chain_point.block_hash = $d' "$w/tip.keep" >"$w/results/preprod/address-tree-tip.json"
+        if ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod 2>"$w/err"; then echo "FAIL rollback-depth took a tip result that disagrees with the stream" >&2; exit 1; fi
+        grep -qF "slot 25000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
+        cp "$w/tip.keep" "$w/results/preprod/address-tree-tip.json"
+        echo "ok   rollback-depth refuses a tip result and a stream that name one slot with different block hashes, naming both"
         refuses rollback-depth-stream-shorter-than-the-depth bash scripts/rollback-depth.sh preprod
         refuses rollback-depth-bad-depth env ROLLBACK_DEPTH=0 bash scripts/rollback-depth.sh preprod
         refuses rollback-depth-without-a-rate env UNDO_RATE_PER_S= ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod
