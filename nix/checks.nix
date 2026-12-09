@@ -1095,7 +1095,12 @@ let
         read -r lo hi <<<"$proof_sizes"
         jq -e --argjson lo "$lo" --argjson hi "$hi" '.proof.bytes == {p50: $lo, p90: $hi, p99: $hi, max: $hi}' "$q" >/dev/null
         raw=$results/preprod/address-tree-requests.tsv
-        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" '.raw == [{file: "address-tree-requests.tsv", sha256: $sha}]' "$q" >/dev/null
+        drawn_file=$results/preprod/address-tree-requests-drawn.txt
+        jq -e --arg sha "$(sha256sum "$raw" | cut -d' ' -f1)" --arg dsha "$(sha256sum "$drawn_file" | cut -d' ' -f1)" --arg path "$work/outputs.txt" '.raw == [{file: "address-tree-requests.tsv", sha256: $sha}, {file: "address-tree-requests-drawn.txt", sha256: $dsha}] and .list_path == $path and .list_lines == 4' "$q" >/dev/null
+        # the drawn lines are lines of the list, one for each drawn output, in the order drawn
+        [ "$(wc -l <"$drawn_file")" -eq 2 ]
+        [ "$(cut -d' ' -f1 "$drawn_file")" = "$(jq -r '.drawn[]' "$q")" ]
+        [ "$(grep -cxFf "$drawn_file" "$work/outputs.txt")" -eq 2 ]
         test "$(wc -l <"$raw")" -eq 5
         echo "ok   request-sample measured from the drawn outputs (proof bytes $lo and $hi)"
 
@@ -1166,6 +1171,7 @@ let
         bash scripts/request-sample.sh preprod 2 "$work/outputs.txt"
         jq -e '.status == "in-progress" and .processed_slot == 95 and (has("proof") | not)' "$q" >/dev/null
         test ! -e "$raw"
+        test ! -e "$drawn_file"
         echo "ok   request-sample while syncing carries no sizes"
 
         # the source of the list is stated
