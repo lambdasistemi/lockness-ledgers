@@ -30,6 +30,8 @@ One executable, `archive-scan`, follows a network over the node-to-client chain-
 
 A transaction whose scripts failed validation consumes its collateral inputs and creates only its collateral return output; its ordinary inputs, outputs and mint field never took effect and are not recorded as moves.
 
+Beside the database the scan appends one line to `invocations.tsv` each time it starts over the directory, once the start is allowed, and reports their number as `invocations` in `scan-summary.json`. The counts and the time of a summary cover the last invocation only.
+
 Beside the database the scan writes `change-stream.tsv` (a header line per block of the trailing window and a line for every output created and consumed, with its size and address), `block-stats.tsv` (one line per block), `scan-summary.json` and, at its end, `outputs-sample.txt` (`<transaction id>#<index> <address>` for the outputs created in the window and still unspent, which the address-tree request sample draws from). All hexadecimal.
 
 ## Run it
@@ -43,7 +45,7 @@ just lineage-sample <network> <policy>
 
 Each recipe takes the executable from `ARCHIVE_SCAN` (default `nix run .#archive-scan --`), keeps its data under `/srv/prod-hot/lockness-sizing/<network>/archive/` and writes its result under `docs/results/<network>/` with the chain point, the hardware reference and the raw observations it summarises. A refusal publishes nothing to `docs/results`; the files the scanner itself wrote stay in its data directory. The recipes refuse an unknown network, a failed scanner, a scan that did not reach the tip and a data volume below 30 GiB free.
 
-A rerun of `archive-scan` resumes from the newest committed block. The first launch records its command line in `run.env`, and every later launch runs exactly that command: another policy or window is refused by the recipe. A database created by a build that writes a configuration record also refuses, in the scanner, a run that differs in start point, policies or window. A database written by an earlier build, such as the running mainnet scan, has no record, gets none written, and is resumed as it stands; there the recipe is what keeps the policy and the window as launched. The free space of the volume is read again after the scanner exits, and nothing is published when it is below the floor.
+A rerun of `archive-scan` resumes from the newest committed block. A scan whose directory records one invocation publishes its duration; one that records more, or none (a directory written by an earlier build, such as the running mainnet scan), publishes no duration and no totals, and its cell in the report reads `pending (scan resumed; total time not measured)` or `pending (scan invocations not recorded; total time not measured)`. Sizes and per-request figures are published as usual. The first launch records its command line in `run.env`, and every later launch runs exactly that command: another policy or window is refused by the recipe. A database created by a build that writes a configuration record also refuses, in the scanner, a run that differs in start point, policies or window. A database written by an earlier build, such as the running mainnet scan, has no record, gets none written, and is resumed as it stands; there the recipe is what keeps the policy and the window as launched. The free space of the volume is read again after the scanner exits, and nothing is published when it is below the floor.
 
 ## Coverage and what the tests read
 

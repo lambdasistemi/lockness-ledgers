@@ -18,8 +18,10 @@
 # that command, so a resume cannot change the policy, the window or the build.
 # Writes <results>/<network>/archive-index-sync.json with the duration, the counts
 # and the chain point of the last block, and the raw summary of the scanner,
-# archive-scan-summary.txt, which the result names with its sha256. A scan that
-# does not reach the tip, a scanner that fails, a free space below the floor
+# archive-scan-summary.txt, which the result names with its sha256. A scan whose
+# output directory records more than one invocation, or none, publishes no duration
+# and no totals: its cell reads "pending (scan resumed; total time not measured)".
+# A scan that does not reach the tip, a scanner that fails, a free space below the floor
 # before the start or after the scanner has exited, or a missing setting writes
 # nothing.
 set -euo pipefail
@@ -89,14 +91,25 @@ jq -e '.reached_tip == true and (.last | type == "object")' "$summary" >/dev/nul
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp "$summary" "$stage/archive-scan-summary.txt"
+# the scanner records every invocation over the directory; the time and the counts of a
+# summary cover the last one only, so a scan that was resumed gives no total time
+invocations=$(jq -r '.invocations // empty' "$summary")
+[[ -z $invocations || $invocations =~ ^[0-9]+$ ]] || die "the scanner records its invocations as $invocations"
 jq -n --arg network "$network" --arg hardware "$hardware" --arg policy "$POLICY" --argjson window "$WINDOW_START_SLOT" \
+  --argjson invocations "${invocations:-null}" \
   --arg sha "$(sha256sum "$stage/archive-scan-summary.txt" | cut -d' ' -f1)" --slurpfile s "$summary" '
   $s[0] as $r
   | {recipe: "archive-scan \($network)", network: $network, part: "archive-index", status: "measured",
-     chain_point: $r.last, hardware: $hardware,
-     started_utc: $r.started_utc, finished_utc: $r.finished_utc,
-     duration_s: ($r.seconds | round), duration_resolution_s: 0,
-     blocks: $r.blocks, transactions: $r.transactions, outputs_created: $r.outputs_created,
+     chain_point: $r.last, hardware: $hardware, invocations: $invocations,
      live_outputs: $r.live_outputs, policy: $policy, window_start_slot: $window,
-     raw: [{file: "archive-scan-summary.txt", sha256: $sha}]}' | jq -S . >"$stage/archive-index-sync.json"
+     raw: [{file: "archive-scan-summary.txt", sha256: $sha}]}
+  + (if $invocations == 1 then
+       {started_utc: $r.started_utc, finished_utc: $r.finished_utc,
+        duration_s: ($r.seconds | round), duration_resolution_s: 0,
+        blocks: $r.blocks, transactions: $r.transactions, outputs_created: $r.outputs_created}
+     else
+       {pending_reason: (if $invocations == null then "scan invocations not recorded; total time not measured" else "scan resumed; total time not measured" end),
+        last_invocation: {started_utc: $r.started_utc, finished_utc: $r.finished_utc, seconds: $r.seconds,
+                          blocks: $r.blocks, transactions: $r.transactions, outputs_created: $r.outputs_created}}
+     end)' | jq -S . >"$stage/archive-index-sync.json"
 publish "$network" "$stage" archive-scan-summary.txt archive-index-sync.json

@@ -161,5 +161,25 @@ spec = do
                 ssBlocks resumed `shouldBe` 1
                 withArchiveHandle (scDatabase (config dir)) noFilters 2160 $ \handle ->
                     readScanRecord handle `shouldReturn` Nothing
+        it
+            "counts each invocation over a directory, a start that is refused not among them"
+            $ withTempDirectory
+            $ \dir -> do
+                blocks <-
+                    fixtureBlocks ["babbage-run-1", "babbage-run-2", "babbage-run-3"]
+                let first = (config dir){scFilters = ArchiveFilters (Set.singleton "policy")}
+                one <- scanBlocks first (take 1 blocks)
+                ssInvocations one `shouldBe` 1
+                -- a start the record refuses leaves no line
+                refused <- try (scanBlocks first{scWindowStart = 77} [])
+                refused
+                    `shouldSatisfy` either (\e -> "window" `isInfixOf` show (e :: IOError)) (const False)
+                two <- scanBlocks first (take 1 (drop 1 blocks))
+                ssInvocations two `shouldBe` 2
+                three <- scanBlocks first (drop 2 blocks)
+                ssInvocations three `shouldBe` 3
+                ls <- lines <$> readFile (scOutputDir first </> "invocations.tsv")
+                map (dropWhile (/= '\t')) ls
+                    `shouldBe` ["\tfresh", "\tresumed", "\tresumed"]
         it "checks nothing against a database without a record" $
             checkScanRecord Nothing (recordOf (config "x")) `shouldBe` Right ()

@@ -85,6 +85,7 @@ import Data.Binary.Put
     )
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short qualified as SBS
 import Data.IORef
@@ -98,6 +99,7 @@ import Data.List (intercalate)
 import Data.Maybe (isJust, isNothing)
 import Data.Set qualified as Set
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
 import Database.KV.Cursor (Entry (..), lastEntry, prevEntry, seekKey)
 import Database.KV.Transaction
@@ -141,7 +143,11 @@ import Ouroboros.Consensus.HardFork.Combinator.AcrossEras
 import Ouroboros.Network.Block qualified as Network
 import Ouroboros.Network.Magic (NetworkMagic (..))
 import Ouroboros.Network.Point qualified as Network.Point
-import System.Directory (doesDirectoryExist, doesFileExist)
+import System.Directory
+    ( createDirectoryIfMissing
+    , doesDirectoryExist
+    , doesFileExist
+    )
 import System.FilePath (takeDirectory, (</>))
 
 -- | Where a scan of an empty database begins.
@@ -189,6 +195,9 @@ data ScanSummary = ScanSummary
     , ssReachedTip :: Bool
     , ssLiveOutputs :: Maybe Int
     -- ^ How many outputs the list of live outputs holds.
+    , ssInvocations :: Int
+    -- ^ How many invocations the output directory records, this one included:
+    -- the counts and the time of this summary cover the last one only.
     }
     deriving stock (Show)
 
@@ -488,6 +497,7 @@ scanThrough cfg source = do
     checkFreeSpace cfg
     started <- getCurrentTime
     counters <- newIORef (Counters 0 0 0 Nothing Nothing)
+    invocations <- newIORef 0
     reachedTip <-
         withArchiveHandle
             (scDatabase cfg)
@@ -500,6 +510,8 @@ scanThrough cfg source = do
                         | populated = headerPointOf <$> points
                         | otherwise = [startHeaderPoint (scStart cfg)]
                 keepRecord handle populated cfg
+                recordInvocation (scOutputDir cfg) started populated
+                    >>= writeIORef invocations
                 reconcileStreams handle (scOutputDir cfg)
                 lastRef <- newIORef AtOrigin
                 now <- getCurrentTime
@@ -518,6 +530,7 @@ scanThrough cfg source = do
     checkFreeSpace cfg
     finished <- getCurrentTime
     Counters blocks txs outs first final <- readIORef counters
+    invoked <- readIORef invocations
     let streamPath = changeStreamPath (scOutputDir cfg)
     present <- doesFileExist streamPath
     live <-
@@ -540,7 +553,26 @@ scanThrough cfg source = do
             , ssSeconds = realToFrac (diffUTCTime finished started)
             , ssReachedTip = reachedTip
             , ssLiveOutputs = live
+            , ssInvocations = invoked
             }
+
+{- | Record that a scan began over this output directory, and say how many
+have. One line per invocation, written once the start is allowed and
+before anything is applied, so a scan that stopped and was resumed shows
+more than one however little it had done.
+-}
+recordInvocation :: FilePath -> UTCTime -> Bool -> IO Int
+recordInvocation dir started resumed = do
+    createDirectoryIfMissing True dir
+    let path = dir </> "invocations.tsv"
+    BS.appendFile
+        path
+        ( BC.pack
+            ( formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" started
+                <> (if resumed then "\tresumed\n" else "\tfresh\n")
+            )
+        )
+    BS.count 10 <$> BS.readFile path
 
 -- | What the callbacks of one chain-sync session share.
 data Session = Session

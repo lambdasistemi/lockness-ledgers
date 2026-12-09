@@ -306,6 +306,7 @@ summaryJson network summary =
         , "seconds" .= ssSeconds summary
         , "reached_tip" .= ssReachedTip summary
         , "live_outputs" .= ssLiveOutputs summary
+        , "invocations" .= ssInvocations summary
         ]
 
 runFetchBlock :: FetchOptions -> IO ()

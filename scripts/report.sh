@@ -13,7 +13,9 @@
 # (slot and block hash), a hardware reference that host.json defines, a status
 # (measured or in-progress) and the recipe that produced it. A result without
 # them, or a part without a result and without a pending reason, stops the
-# generation and names the file and the field.
+# generation and names the file and the field. A measured result that gives no
+# figure for a cell may carry pending_reason, the text the cell shows after
+# "pending"; it takes the place of the pending reason of the part.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -178,6 +180,7 @@ $host[0].hardware as $hw
           else
             ($r | value($c.id)) as $v
             | if $v != null then {text: "\($v) [^\($net)-\($p.id)-\($c.kind)]", footnote: "\($net)-\($p.id)-\($c.kind)", point: $r.chain_point, via: $r.chain_point_source}
+              elif ($r.pending_reason | type) == "string" and ($r.pending_reason | test("\\S")) then {text: "pending (\($r.pending_reason | escape))"}
               elif $reason != null then {text: "pending (\($reason | escape))"}
               else {err: "field absent and no pending reason for \($ck)"} end
           end)} ] as $cells
