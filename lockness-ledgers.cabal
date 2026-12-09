@@ -112,6 +112,7 @@ test-suite archive-tests
   ghc-options:      -threaded
   other-modules:
     Test.Archive
+    Test.ColumnsSpec
     Test.ConfigSpec
     Test.Cbor
     Test.ExtractSpec

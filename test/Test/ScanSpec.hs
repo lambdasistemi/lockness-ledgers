@@ -16,7 +16,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Set qualified as Set
 import Data.Word (Word64)
-import Database.KV.Transaction (query)
+import Database.KV.Transaction (insert, query)
 import Lockness.Ledgers.Archive.Columns
 import Lockness.Ledgers.Archive.Scan
 import Lockness.Ledgers.Archive.Stream
@@ -144,7 +144,7 @@ spec = describe "the archive database" $ do
                                     (bpHash (rcPoint r))
                                     (rcPredecessor r)
                                     (fromIntegral (length (txsOf fx)))
-                                    (SideLengths 0 0)
+                                    (Just (SideLengths 0 0))
                                  )
                                | fx <- runFixtures
                                , let r = located fx
@@ -372,6 +372,26 @@ spec = describe "the archive database" $ do
                     r
                         `shouldSatisfy` either
                             (\e -> "rollback" `isInfixOf` show (e :: IOError))
+                            (const False)
+        it
+            "reads a database written before the side-file sizes were recorded but does not resume it"
+            $ withTempDirectory
+            $ \dir ->
+                withArchiveHandle (dir </> "db") noFilters 2160 $ \handle -> do
+                    applyBlocks handle False (take 1 runFixtures)
+                    let slot = slotOf (located (runFixtures !! 0))
+                        old =
+                            BlockRow
+                                (bpHash (rcPoint (located (runFixtures !! 0))))
+                                (rcPredecessor (located (runFixtures !! 0)))
+                                1
+                                Nothing
+                    ahRead handle (insert BlocksCol slot old)
+                    ahRead handle (query BlocksCol slot) `shouldReturn` Just old
+                    r <- try (reconcileStreams handle dir)
+                    r
+                        `shouldSatisfy` either
+                            (\e -> "can be read but not resumed" `isInfixOf` show (e :: IOError))
                             (const False)
         forM_ [0, 1] $ \committed ->
             it

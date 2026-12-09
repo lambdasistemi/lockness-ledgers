@@ -188,7 +188,11 @@ followBlockFacts filters facts predecessor sides = do
     insert
         BlocksCol
         slot
-        ( BlockRow hash predecessor (fromIntegral (length (bfTxs facts))) sides
+        ( BlockRow
+            hash
+            predecessor
+            (fromIntegral (length (bfTxs facts)))
+            (Just sides)
         )
     inverses <- forM (bfTxs facts) (applyTx filters (bfPoint facts))
     pure (mempty{invBlocks = [slot]} <> mconcat inverses)
@@ -548,7 +552,7 @@ intersector session populated =
 rewind :: Session -> Word64 -> IO ()
 rewind session target = do
     ahRollback (seHandle session) target
-    sides <- ahRead (seHandle session) committedSides
+    sides <- ahRead (seHandle session) committedSides >>= requireSides
     truncateStreams (seStreams session) sides
 
 follower :: Session -> Follower HeaderPoint Network.SlotNo Fetched
@@ -676,16 +680,16 @@ so a stop in between leaves a block there that the database never took.
 -}
 reconcileStreams :: ArchiveHandle -> FilePath -> IO ()
 reconcileStreams handle dir = do
-    sides <- ahRead handle committedSides
+    sides <- ahRead handle committedSides >>= requireSides
     truncateFiles dir sides
 
 {- | The sizes of the side files recorded with the newest committed block,
 zero when there is none.
 -}
-committedSides :: ArchiveTx cf op SideLengths
+committedSides :: ArchiveTx cf op (Maybe SideLengths)
 committedSides = do
     newest <- iterating BlocksCol lastEntry
-    pure (maybe (SideLengths 0 0) (brSides . entryValue) newest)
+    pure (maybe (Just (SideLengths 0 0)) (brSides . entryValue) newest)
 
 {- | Refuse an intersection the rollback log cannot serve: every block
 above the point needs its stored inverse.
@@ -742,3 +746,14 @@ nearestExisting path = do
     if exists || parent == path then pure path else nearestExisting parent
   where
     parent = takeDirectory path
+
+{- | A database written before the sizes of the side files were recorded
+cannot say where to cut them, so it is not resumed.
+-}
+requireSides :: Maybe SideLengths -> IO SideLengths
+requireSides = maybe refuse pure
+  where
+    refuse =
+        ioError . userError $
+            "the newest block was written before the sizes of the side files were recorded; \
+            \this database can be read but not resumed"

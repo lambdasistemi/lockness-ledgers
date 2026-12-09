@@ -39,20 +39,23 @@ module Lockness.Ledgers.Archive.Columns
     , encodeAssetTxKey
     , decodeAssetTxKey
     , assetPrefix
+    , encodeBlockRow
+    , decodeBlockRow
     , encodeInverse
     , decodeInverse
     ) where
 
 import ChainFollower.Rollbacks.Column (RollbackKV)
 import ChainFollower.Rollbacks.Types (RollbackPoint (..))
-import Control.Lens (Prism', prism')
-import Control.Monad (replicateM)
+import Control.Lens (Prism', preview, prism', review)
+import Control.Monad (forM_, replicateM)
 import Data.Binary.Get
     ( Get
     , getByteString
     , getWord32be
     , getWord64be
     , getWord8
+    , isEmpty
     , runGetOrFail
     )
 import Data.Binary.Put
@@ -113,8 +116,9 @@ data BlockRow = BlockRow
     { brHash :: ByteString
     , brPredecessor :: Predecessor
     , brTxCount :: Word32
-    , brSides :: SideLengths
-    -- ^ The sizes of the side files once this block was written.
+    , brSides :: Maybe SideLengths
+    -- ^ The sizes of the side files once this block was written; nothing for
+    -- a row written before the sizes were recorded.
     }
     deriving stock (Eq, Show)
 
@@ -327,18 +331,27 @@ txLocationPrism = prismOf put get
             <*> getWord32be
             <*> getBool
 
+-- | The bytes of a block row.
+encodeBlockRow :: BlockRow -> ByteString
+encodeBlockRow = review blockRowPrism
+
+-- | Read a block row back; a row without the side-file sizes reads as having none.
+decodeBlockRow :: ByteString -> Maybe BlockRow
+decodeBlockRow = preview blockRowPrism
+
 blockRowPrism :: Prism' ByteString BlockRow
 blockRowPrism = prismOf put get
   where
-    put (BlockRow hash predecessor count (SideLengths change stats)) = do
+    put (BlockRow hash predecessor count sides) = do
         putHash hash
         case predecessor of
             AtOrigin -> putWord8 0
             After (BlockPoint slot h) ->
                 putWord8 1 >> putWord64be slot >> putHash h
         putWord32be count
-        putWord64be change
-        putWord64be stats
+        forM_ sides $ \(SideLengths change stats) -> do
+            putWord64be change
+            putWord64be stats
     get = do
         hash <- getHash
         tag <- getWord8
@@ -347,7 +360,11 @@ blockRowPrism = prismOf put get
             1 -> After <$> (BlockPoint <$> getWord64be <*> getHash)
             _ -> fail "a predecessor tag is 0 or 1"
         count <- getWord32be
-        sides <- SideLengths <$> getWord64be <*> getWord64be
+        none <- isEmpty
+        sides <-
+            if none
+                then pure Nothing
+                else Just <$> (SideLengths <$> getWord64be <*> getWord64be)
         pure (BlockRow hash predecessor count sides)
 
 filteredPrism :: Prism' ByteString FilteredTx
