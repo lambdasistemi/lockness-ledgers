@@ -298,7 +298,7 @@ let
         bash scripts/report.sh --results "$work/base" --page "$work/base/page.md"
         page=$work/base/page.md
         grep -qx 'Sentinel line outside the generated regions.' "$page"
-        expect_cell "$page" preprod "Address tree" 1 "pending (sync in progress at slot 777)"
+        expect_cell "$page" preprod "Address tree" 1 "pending (sync not at the tip)"
         expect_cell "$page" preprod "Address tree" 2 "50.0 GiB [^preprod-address-tree-tip]"
         expect_cell "$page" preprod "Address tree" 3 "2.0 GiB [^preprod-address-tree-tip]"
         expect_cell "$page" preprod "Address tree" 4 "pending (fixture reason for preprod/address-tree)"
@@ -489,7 +489,7 @@ let
           local t=$1
           cp -r "$work/base" "$t"
           cp "$work/page.md" "$t/page.md"
-          jq -n --arg h "$hash_b" '{recipe: "address-sync-estimate preprod", network: "preprod", part: "address-tree", status: "estimate", chain_point: {slot: 777, block_hash: $h}, hardware: "fixture-host", elapsed_s: 600, remaining_s: 13800, estimate_total_s: 14400, estimates: {estimate_total_s: "throughput of each era times the changes still to come in it"}, derivation: "rate per era from the samples, remaining changes per era from the block statistics"}' >"$t/preprod/address-tree-estimate.json"
+          jq -n --arg h "$hash_b" '{recipe: "address-sync-rates preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 777, block_hash: $h}, hardware: "fixture-host", processed_slot: 777, elapsed_s: 600, excluded_intervals: 0, eras: [{name: "byron", slot_range: {from: 0, to: 500}, intervals: 3, changes: 900, seconds: 100, rate_changes_per_s: 9}, {name: "shelley", slot_range: {from: 600, to: 777}, intervals: 2, changes: 5000, seconds: 100, rate_changes_per_s: 50}], raw: []}' >"$t/preprod/address-tree-rates.json"
           jq -n --arg h "$hash_a" '{recipe: "rollback-depth preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", depth: 2160, operations: 4320, rollback_s: 120, estimates: {rollback_s: "operations over the cited rate"}, derivation: "4320 operations at 36 per second"}' >"$t/preprod/address-tree-rollback.json"
           jq -n --arg h "$hash_a" '{recipe: "retained-curve preprod", network: "preprod", part: "retained-points", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", window: {first_slot: 1000, last_slot: 25000, blocks: 25}, estimates: {storage_bytes_per_day: "changed leaves times bytes per changed leaf", latency_s: "undo operations over the cited rate"}, derivation: "see the recipe", intervals: [{name: "every-block", retained_points: 25, changed_leaves: 9, leaves_per_point: 0.36, storage_bytes_per_day: 16200000, latency_s: {"1": 0.18, "10": 1.8, "100": 18}}, {name: "every-10-blocks", retained_points: 3, changed_leaves: 5, leaves_per_point: 1.6667, storage_bytes_per_day: 9000000, latency_s: {"1": 0.8333, "10": 8.333, "100": 83.33}}, {name: "every-hour", retained_points: 7, changed_leaves: 7, leaves_per_point: 1, storage_bytes_per_day: 12600000, latency_s: {"1": 0.5, "10": 5, "100": 50}}, {name: "every-epoch", retained_points: 5, changed_leaves: 3, leaves_per_point: 0.6, storage_bytes_per_day: 5400000, latency_s: {"1": 0.3, "10": 3, "100": 30}}]}' >"$t/preprod/retained-points-curve.json"
           jq -n --arg h "$hash_a" '{recipe: "fits preprod", network: "preprod", part: "fits", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", targets: [{name: "measuring host"}, {name: "small"}], configurations: [{components: ["address-tree", "archive-index", "retained-points"], retention: {interval: "every-hour", days: 7}, complete: true, disk_bytes: 335000000000, memory_bytes: 10000000000, verdicts: [{target: "measuring host", disk: "fits"}, {target: "small", disk: "exceeds"}]}, {components: ["address-tree", "asset-tree"], retention: {interval: "none", days: 0}, complete: false, verdicts: [{target: "measuring host", disk: "not established"}, {target: "small", disk: "not established"}]}]}' >"$t/preprod/fits.json"
@@ -507,19 +507,19 @@ let
         t=$work/final
         final_tree "$t"
         bash scripts/report.sh --results "$t" --page "$t/page.md"
-        got=$(cell "$t/page.md" preprod "Address tree" 1)
-        case $got in
-          "estimate: 4.0 h ([derivation](#derivation-preprod-address-tree-estimate))"*"[^preprod-address-tree-estimate]") ;;
-          *) echo "FAIL the estimate cell reads '$got'" >&2; exit 1 ;;
-        esac
+        expect_cell "$t/page.md" preprod "Address tree" 1 "pending (sync not at the tip)"
+        rates=$(region "$t/page.md" "preprod")
+        echo "$rates" | grep -Fq "Observed throughput"
+        echo "$rates" | grep -F "byron" | grep -F "0 to 500" | grep -Fq "9.0"
+        echo "$rates" | grep -F "shelley" | grep -F "600 to 777" | grep -Fq "50.0"
         got=$(cell "$t/page.md" preprod "Address tree" 4)
         case $got in
           "estimate: 2.0 min ([derivation](#derivation-preprod-address-tree-rollback))"*"[^preprod-address-tree-rollback]") ;;
           *) echo "FAIL the rollback cell reads '$got'" >&2; exit 1 ;;
         esac
-        grep -Fq "[^preprod-address-tree-estimate]: slot 777, block $hash_b, hardware fixture-host" "$t/page.md"
-        region "$t/page.md" "derivations preprod" | grep -Fq "rate per era from the samples, remaining changes per era from the block statistics"
-        region "$t/page.md" "derivations preprod" | grep -Fq 'id="derivation-preprod-address-tree-estimate"'
+        grep -Fq "[^preprod-address-tree-rollback]: slot 123456, block $hash_a, hardware fixture-host" "$t/page.md"
+        region "$t/page.md" "derivations preprod" | grep -Fq "4320 operations at 36 per second"
+        region "$t/page.md" "derivations preprod" | grep -Fq 'id="derivation-preprod-address-tree-rollback"'
         curve=$(region "$t/page.md" "curve preprod")
         echo "$curve" | grep -F "every block" | grep -Fq "25"
         echo "$curve" | grep -F "every block" | grep -Fq "estimate: 15.4 MiB"
@@ -536,12 +536,12 @@ let
         # an estimate without its derivation is refused, naming the file
         t=$work/estimate-no-derivation
         final_tree "$t"
-        jq '.derivation = ""' "$work/final/preprod/address-tree-estimate.json" >"$t/preprod/address-tree-estimate.json"
+        jq '.derivation = ""' "$work/final/preprod/address-tree-rollback.json" >"$t/preprod/address-tree-rollback.json"
         if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
           echo "FAIL the generator accepted an estimate without a derivation" >&2
           exit 1
         fi
-        grep -qF "preprod/address-tree-estimate.json: an estimate carries no derivation" "$t/err"
+        grep -qF "preprod/address-tree-rollback.json: an estimate carries no derivation" "$t/err"
         t=$work/estimate-unlabelled
         final_tree "$t"
         jq 'del(.estimates)' "$work/final/preprod/address-tree-rollback.json" >"$t/preprod/address-tree-rollback.json"
@@ -555,7 +555,7 @@ let
         # an interrupted sync and an archive that failed continuity stay pending with their own reasons
         t=$work/interrupted
         final_tree "$t"
-        rm "$t/preprod/address-tree-estimate.json"
+        rm "$t/preprod/address-tree-rates.json"
         jq -n --arg h "$hash_a" '{recipe: "sync-summary preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 100, block_hash: $h}, hardware: "fixture-host", pending_reason: "sync restarted; phase times not measured", phases: [{name: "restore", status: "pending (sync restarted; phase times not measured)"}, {name: "replay", status: "pending (sync restarted; phase times not measured)"}, {name: "readiness", status: "pending (sync restarted; phase times not measured)"}], observations: {service_starts: 2}}' >"$t/preprod/address-tree-sync.json"
         jq -n --arg h "$hash_a" '{recipe: "archive-duration preprod", network: "preprod", part: "archive-index", status: "measured", chain_point: {slot: 900, block_hash: $h}, hardware: "fixture-host", pending_reason: "the continuity record has a gap of 420 s"}' >"$t/preprod/archive-index-sync.json"
         bash scripts/report.sh --results "$t" --page "$t/page.md"
@@ -1480,7 +1480,7 @@ let
         rm -f "$b/merkle-roots-20261209T013927Z.json"
         echo "ok   sync-summary refuses two sources that name one slot with different block hashes, naming both"
 
-        # address-sync-estimate: the throughput of each era applied to the changes still to come in that era
+        # address-sync-rates: the throughput of each era the sync was observed at, as observations: no total and no projection
         m=$w/root/mainnet
         mkdir -p "$m/archive"
         jq -n '{network: "mainnet", source: "fixture era history", epoch_slots: 6000, slot_length_s: 1, eras: [{name: "byron", start_slot: 0}, {name: "shelley", start_slot: 1000}]}' >"$w/results/mainnet/inputs/eras.json"
@@ -1494,54 +1494,53 @@ let
         for s in 100 200 300 400 500 600 700 800 900; do printf '%s\t%s\t1\t60\t6000\t40\n' "$s" "$hash_c" >>"$m/archive/block-stats.tsv"; done
         printf '1000\t%s\t1\t3000\t300000\t2000\n' "$hash_d" >>"$m/archive/block-stats.tsv"
         for s in 1100 1200 1300 1400 1500 1600 1700 1800 1900 2000 2100 2200 2300 2400 2500 2600 2700 2800 2900 3000; do printf '%s\t%s\t1\t300\t30000\t200\n' "$s" "$hash_e" >>"$m/archive/block-stats.tsv"; done
-        bash scripts/address-sync-estimate.sh mainnet
-        r=$w/results/mainnet/address-tree-estimate.json
+        bash scripts/address-sync-rates.sh mainnet
+        r=$w/results/mainnet/address-tree-rates.json
         jq -e --arg h "$hash_e" '
-          .status == "estimate" and .part == "address-tree" and .hardware == "fixture-host" and .chain_point == {slot: 2000, block_hash: $h}
-          and .elapsed_s == 250 and .remaining_s == 100 and .estimate_total_s == 350
-          and (.derivation | type == "string" and length > 0) and (.sources.block_statistics | type == "string")
-          and (.eras | map(select(.name == "byron")) | .[0] | .rate_changes_per_s == 9 and .remaining_changes == 0)
-          and (.eras | map(select(.name == "shelley")) | .[0] | .rate_changes_per_s == 50 and .remaining_changes == 5000)
-          and .excluded_intervals == 1' "$r" >/dev/null
-        echo "ok   address-sync-estimate uses the rate of each era, and leaves out an interval that crosses an era boundary"
+          .status == "measured" and .part == "address-tree" and .hardware == "fixture-host" and .chain_point == {slot: 2000, block_hash: $h}
+          and .processed_slot == 2000 and .excluded_intervals == 1 and (.sources.block_statistics | type == "string")
+          and (.eras | map({key: .name, value: .}) | from_entries
+               | (.byron | .rate_changes_per_s == 9 and .slot_range == {from: 0, to: 900} and .changes == 900 and .seconds == 100)
+                 and (.shelley | .rate_changes_per_s == 50 and .slot_range == {from: 1000, to: 2000} and .changes == 5000 and .seconds == 100))
+          and ([keys[] | select(. == "estimate_total_s" or . == "remaining_s" or . == "formula" or . == "estimates" or . == "derivation")] == [])' "$r" >/dev/null
+        echo "ok   address-sync-rates publishes the rate of each era as an observation, leaves out an interval that crosses an era boundary and projects nothing"
         cp "$m/archive/block-stats.tsv" "$w/stats.keep"
 
-        # the same rule for the estimate: its inputs are read once, and a sample and the statistics must agree on the block of a slot
+        # the same rule for the rates: its inputs are read once, and a sample and the statistics must agree on the block of a slot
         sha_stats=$(sha256sum "$m/archive/block-stats.tsv" | cut -d' ' -f1)
         sha_samples=$(sha256sum "$m/samples.tsv" | cut -d' ' -f1)
         cp "$m/samples.tsv" "$w/samples.keep2"
-        PATH="$shim:$PATH" APPEND_TO="$m/archive/block-stats.tsv" APPEND_LINE=$(printf '3100\t%s\t1\t300\t30000\t200' "$hash_e") bash scripts/address-sync-estimate.sh mainnet
-        jq -e --arg sha "$sha_stats" '.estimate_total_s == 350 and (.inputs[] | select(.file == "block-stats.tsv") | .sha256 == $sha)' "$r" >/dev/null
+        PATH="$shim:$PATH" APPEND_TO="$m/archive/block-stats.tsv" APPEND_LINE=$(printf '3100\t%s\t1\t300\t30000\t200' "$hash_e") bash scripts/address-sync-rates.sh mainnet
+        jq -e --arg sha "$sha_stats" '(.eras[] | select(.name == "shelley") | .rate_changes_per_s == 50) and (.inputs[] | select(.file == "block-stats.tsv") | .sha256 == $sha)' "$r" >/dev/null
         [ "$(sha256sum "$m/archive/block-stats.tsv" | cut -d' ' -f1)" != "$sha_stats" ]
         kept=$(jq -r '.inputs[] | select(.file == "block-stats.tsv") | .snapshot' "$r")
         [ -s "$kept" ] && [ "$(sha256sum "$kept" | cut -d' ' -f1)" = "$sha_stats" ]
-        jq -e '(.formula | contains("remaining_changes / rate_changes_per_s")) and (.estimates.estimate_total_s | contains("divided by the measured rate"))' "$r" >/dev/null
         cp "$w/stats.keep" "$m/archive/block-stats.tsv"
-        PATH="$shim:$PATH" APPEND_TO="$m/samples.tsv" APPEND_LINE=$(printf '2026-12-09T00:06:00Z\t360\t1\t1\t1\t-\t-\t1\t1\t{"processedSlot":2500,"ready":false,"tipSlot":3000}\t%s@2500' "$hash_e") bash scripts/address-sync-estimate.sh mainnet
-        jq -e --arg h "$hash_e" --arg sha "$sha_samples" '.chain_point == {slot: 2000, block_hash: $h} and .estimate_total_s == 350 and (.raw[0].sha256 == $sha)' "$r" >/dev/null
+        PATH="$shim:$PATH" APPEND_TO="$m/samples.tsv" APPEND_LINE=$(printf '2026-12-09T00:06:00Z\t360\t1\t1\t1\t-\t-\t1\t1\t{"processedSlot":2500,"ready":false,"tipSlot":3000}\t%s@2500' "$hash_e") bash scripts/address-sync-rates.sh mainnet
+        jq -e --arg h "$hash_e" --arg sha "$sha_samples" '.chain_point == {slot: 2000, block_hash: $h} and .processed_slot == 2000 and (.raw[0].sha256 == $sha)' "$r" >/dev/null
         cp "$w/samples.keep2" "$m/samples.tsv"
-        echo "ok   address-sync-estimate reads its two inputs once: an append after the copy changes neither the estimate nor the recorded hashes"
+        echo "ok   address-sync-rates reads its two inputs once: an append after the copy changes neither the rates nor the recorded hashes"
         sed -i "s/^2000\t$hash_e/2000\t$hash_c/" "$m/archive/block-stats.tsv"
-        if bash scripts/address-sync-estimate.sh mainnet 2>"$w/err"; then echo "FAIL address-sync-estimate took one of two different hashes of a slot" >&2; exit 1; fi
+        if bash scripts/address-sync-rates.sh mainnet 2>"$w/err"; then echo "FAIL address-sync-rates took one of two different hashes of a slot" >&2; exit 1; fi
         grep -qF "$hash_c" "$w/err" && grep -qF "$hash_e" "$w/err"
         cp "$w/stats.keep" "$m/archive/block-stats.tsv"
-        echo "ok   address-sync-estimate refuses a sample and statistics that name one slot with different block hashes, naming both"
+        echo "ok   address-sync-rates refuses a sample and statistics that name one slot with different block hashes, naming both"
         sed -i "s/^1000\t$hash_d/1000\t$hash_c/" "$m/archive/block-stats.tsv"
-        if bash scripts/address-sync-estimate.sh mainnet 2>"$w/err"; then echo "FAIL address-sync-estimate accepted a mismatch at a slot that is not the last" >&2; exit 1; fi
+        if bash scripts/address-sync-rates.sh mainnet 2>"$w/err"; then echo "FAIL address-sync-rates accepted a mismatch at a slot that is not the last" >&2; exit 1; fi
         grep -qF "slot 1000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
         cp "$w/stats.keep" "$m/archive/block-stats.tsv"
-        echo "ok   address-sync-estimate checks every slot that both sources name, not only the last"
+        echo "ok   address-sync-rates checks every slot that both sources name, not only the last"
         cp "$m/archive/block-stats.tsv" "$w/stats.keep"
-        head -n 24 "$w/stats.keep" >"$m/archive/block-stats.tsv"
-        refuses address-sync-estimate-statistics-short-of-the-tip bash scripts/address-sync-estimate.sh mainnet
+        head -n 5 "$w/stats.keep" >"$m/archive/block-stats.tsv"
+        refuses address-sync-rates-statistics-short-of-the-last-sample bash scripts/address-sync-rates.sh mainnet
         cp "$w/stats.keep" "$m/archive/block-stats.tsv"
-        head -n 3 "$m/samples.tsv" >"$w/samples.short"
+        sed -n '1p;3,4p' "$m/samples.tsv" >"$w/samples.crossing"
         cp "$m/samples.tsv" "$w/samples.keep"
-        cp "$w/samples.short" "$m/samples.tsv"
-        refuses address-sync-estimate-era-without-a-measured-rate bash scripts/address-sync-estimate.sh mainnet
+        cp "$w/samples.crossing" "$m/samples.tsv"
+        refuses address-sync-rates-no-pair-inside-one-era bash scripts/address-sync-rates.sh mainnet
         cp "$w/samples.keep" "$m/samples.tsv"
-        refuses address-sync-estimate-without-era-history env RESULTS_DIR="$w/results" bash scripts/address-sync-estimate.sh preprod
-        refuses address-sync-estimate-invalid-network bash scripts/address-sync-estimate.sh ../mainnet
+        refuses address-sync-rates-without-era-history env RESULTS_DIR="$w/results" bash scripts/address-sync-rates.sh preprod
+        refuses address-sync-rates-invalid-network bash scripts/address-sync-rates.sh ../mainnet
 
         # archive-duration: a time only when the run files prove one process from launch to summary
         a=$w/root/preprod/archive-final
