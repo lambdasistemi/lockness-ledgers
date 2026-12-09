@@ -86,8 +86,9 @@ let
           echo "docs: the devnet page is missing from the site" >&2
           exit 1
         fi
-        if ! grep -q 'devnet/' "$site/index.html"; then
-          echo "docs: the devnet page is not reachable from the front page navigation" >&2
+        # the navigation items the build renders from the nav of mkdocs.yml, not any link in the body
+        if ! grep -q 'class="terminal-mkdocs-side-nav-item" href="devnet/"' "$site/index.html"; then
+          echo "docs: the devnet page is not in the navigation of the front page" >&2
           exit 1
         fi
         revision=$(awk '
