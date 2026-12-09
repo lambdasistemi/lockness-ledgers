@@ -942,6 +942,15 @@ let
           .status == "measured" and .recipe == "tip-footprint preprod" and .rss_kb == 4200 and .hwm_kb == 4300
           and .process_id == 4242 and .db_bytes == $db and .utxo_changes_count == 7 and (has("leaf_count") | not)
           and .chain_point == {slot: 101, block_hash: $h} and .hardware == "fixture-host"' "$t" >/dev/null
+        # the raw readings behind the figures are kept, named by their hash, and say what the cells say
+        raw=$results/preprod/address-tree-tip-readings.txt
+        test "$(jq -r '.raw[0].file' "$t")" = address-tree-tip-readings.txt
+        test "$(jq -r '.raw[0].sha256' "$t")" = "$(sha256sum "$raw" | cut -d' ' -f1)"
+        grep -Eq '^VmRSS:[[:space:]]+4200 kB$' "$raw"
+        grep -Eq '^VmHWM:[[:space:]]+4300 kB$' "$raw"
+        grep -qF "du -sb of the database directory: $want_db" "$raw"
+        grep -Eq '^point read before: .*"slot":101' "$raw"
+        grep -Eq '^point read after: .*"slot":101' "$raw"
         echo "ok   tip-footprint measured, memory from the recorded process"
 
         # a process that is not the recorded one is not the service: no result, nothing replaced

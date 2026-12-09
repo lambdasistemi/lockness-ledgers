@@ -57,11 +57,13 @@ else
   stable=0
   for ((i = 1; i <= attempts; i++)); do
     before=$(service_point "$api")
-    db_bytes=$(du -sb "$base/db" | cut -f1)
+    du_line=$(du -sb "$base/db")
+    db_bytes=$(cut -f1 <<<"$du_line")
     [[ $(awk '{print $22}' "$proc/$pid/stat" 2>/dev/null) == "$started" ]] ||
       die "process $pid is not the service this run recorded"
     rss_kb=$(awk '/^VmRSS/ { print $2 }' "$proc/$pid/status")
     hwm_kb=$(awk '/^VmHWM/ { print $2 }' "$proc/$pid/status")
+    status_lines=$(grep -E '^(VmRSS|VmHWM):' "$proc/$pid/status")
     metrics=$(api_json "$api/metrics")
     after=$(service_point "$api")
     if [[ $before == "$after" ]]; then
@@ -71,12 +73,28 @@ else
   done
   [[ $stable == 1 ]] || die "the tip moved during each of $attempts attempts; no footprint recorded"
   [[ $rss_kb =~ ^[0-9]+$ && $hwm_kb =~ ^[0-9]+$ ]] || die "process $pid reports no resident memory"
+  # the raw readings the figures are taken from, kept as one file named by its hash in the result
+  {
+    printf 'process: %s pid %s proc_start %s\n' "$which" "$pid" "$started"
+    printf '%s\n' "$status_lines"
+    printf 'du -sb of the database directory: %s\n' "$du_line"
+    printf 'point read before: %s\n' "$before"
+    printf 'point read after: %s\n' "$after"
+    printf 'metrics utxoChangesCount: %s\n' "$(jq -c '.utxoChangesCount' <<<"$metrics")"
+  } >"$stage/address-tree-tip-readings.txt"
+  readings=1
+  raw_json=$(jq -n --arg sha "$(sha256sum "$stage/address-tree-tip-readings.txt" | cut -d' ' -f1)" '[{file: "address-tree-tip-readings.txt", sha256: $sha}]')
   result=$(jq -n --arg network "$network" --arg hardware "$hardware" --argjson point "$before" \
-    --argjson db "$db_bytes" --argjson rss "$rss_kb" --argjson hwm "$hwm_kb" --argjson pid "$pid" --argjson started "$started" --arg which "$which" --argjson metrics "$metrics" '
+    --argjson db "$db_bytes" --argjson rss "$rss_kb" --argjson hwm "$hwm_kb" --argjson pid "$pid" --argjson started "$started" --arg which "$which" --argjson metrics "$metrics" --argjson raw "$raw_json" '
     {recipe: "tip-footprint \($network)", network: $network, part: "address-tree", status: "measured",
-     chain_point: $point, hardware: $hardware, db_bytes: $db, rss_kb: $rss, hwm_kb: $hwm, process_id: $pid, process: {which: $which, pid: $pid, proc_start: $started}}
+     chain_point: $point, hardware: $hardware, db_bytes: $db, rss_kb: $rss, hwm_kb: $hwm, process_id: $pid, process: {which: $which, pid: $pid, proc_start: $started}, raw: $raw}
     + (if ($metrics.utxoChangesCount | type) == "number" then {utxo_changes_count: $metrics.utxoChangesCount} else {} end)')
 fi
 
 jq -S . <<<"$result" >"$stage/address-tree-tip.json"
-publish "$network" "$stage" address-tree-tip.json
+if [[ ${readings:-0} == 1 ]]; then
+  publish "$network" "$stage" address-tree-tip-readings.txt address-tree-tip.json
+else
+  publish "$network" "$stage" address-tree-tip.json
+  rm -f "$results/$network/address-tree-tip-readings.txt"
+fi
