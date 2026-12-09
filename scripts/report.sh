@@ -13,7 +13,9 @@
 # (slot and block hash), a hardware reference that host.json defines, a status
 # (measured or in-progress) and the recipe that produced it. A result without
 # them, or a part without a result and without a pending reason, stops the
-# generation and names the file and the field.
+# generation and names the file and the field. A measured result that gives no
+# figure for a cell may carry pending_reason, the text the cell shows after
+# "pending"; it takes the place of the pending reason of the part.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -45,7 +47,7 @@ done
 files=()
 for net in "${networks[@]}"; do
   [[ -d $results/$net ]] || continue
-  while IFS= read -r f; do files+=("$f"); done < <(find "$results/$net" -maxdepth 1 -name '*.json' | sort)
+  while IFS= read -r f; do files+=("$f"); done < <(find "$results/$net" -maxdepth 1 -name "*.json" | sort)
 done
 
 # every raw file a result names must still be what the result recorded
@@ -81,6 +83,10 @@ def bytes:
   else "\(. / 1073741824 | f1) GiB" end;
 def duration: if . < 3600 then "\(. / 60 | f1) min" else "\(. / 3600 | f1) h" end;
 def span: if . < 120 then "\(.) s" else duration end;
+# an upper bound is shown rounded up to the tenth, never to the nearest
+def c1($unit): (. * 10 / $unit | ceil) as $n | "\($n / 10 | floor).\($n % 10)";
+def duration_up: if . < 3600 then "\(c1(60)) min" else "\(c1(3600)) h" end;
+def span_up: if . < 120 then "\(.) s" else duration_up end;
 def num: type == "number";
 def has_hex64: type == "string" and test("^[0-9a-f]{64}$");
 
@@ -105,7 +111,7 @@ def columns: [
 def value($id):
   if $id == "sync" then
     (if (.duration_s | num) and (.duration_resolution_s | num)
-     then "\(.duration_s | duration) (up to \(.duration_resolution_s | span) late)" else null end)
+     then "\(.duration_s | duration_up) (up to \(.duration_resolution_s | span_up) late)" else null end)
   elif $id == "disk" then (if (.db_bytes | num) then .db_bytes | bytes else null end)
   elif $id == "memory" then (if (.rss_kb | num) then .rss_kb * 1024 | bytes else null end)
   elif $id == "rollback" then (if (.rollback_s | num) then .rollback_s | duration else null end)
@@ -174,6 +180,7 @@ $host[0].hardware as $hw
           else
             ($r | value($c.id)) as $v
             | if $v != null then {text: "\($v) [^\($net)-\($p.id)-\($c.kind)]", footnote: "\($net)-\($p.id)-\($c.kind)", point: $r.chain_point, via: $r.chain_point_source}
+              elif ($r.pending_reason | type) == "string" and ($r.pending_reason | test("\\S")) then {text: "pending (\($r.pending_reason | escape))"}
               elif $reason != null then {text: "pending (\($reason | escape))"}
               else {err: "field absent and no pending reason for \($ck)"} end
           end)} ] as $cells

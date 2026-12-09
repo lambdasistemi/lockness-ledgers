@@ -1,0 +1,23 @@
+name	network	after_slot	after_hash	note
+byron-boundary	preprod	origin	origin	first block of the chain: a Byron epoch boundary block
+byron-main-preprod	preprod	0	9ad7ff320c9cf74e0f5ee78d22a85ce42bb0a487d0506bf60cfb5a91ea4497d2	first Byron main block, no transactions
+byron-one-tx-mainnet	mainnet	3312	43d58aa00099c44787fdb174db22823494814eb2cdf209b044ca20cc5cf62b25	Byron main block with one transaction (preprod has none)
+byron-three-tx-mainnet	mainnet	23258	8964b7cd6c9e2ec0dc369e34d0f8ffebf965e580227d675b7e1af83ac318b834	Byron main block with three transactions
+shelley-one-tx	preprod	86400	c971bfb21d2732457f9febf79d9b02b20b9a3bef12c561a78b818bcb8b35a574	first Shelley block with a transaction
+allegra-one-tx	preprod	518580	cacf5da6b8d81bbdf77b5ce4f5ea7f7b6714a29b1e81dbf541b01e92d8e1a321	first Allegra block with a transaction
+mary-one-tx	preprod	950434	3618c2ea1f45f1735d990c15327446e60b36f60ca8c5266dcaae9a898d80e029	first Mary block with a transaction
+alonzo-one-tx	preprod	1814589	89b666de5df4603c050a7a758e4e07f6b29acbaeb020603920e7ae82981bb7a5	first Alonzo block with a transaction
+babbage-collateral-return	preprod	11693895	389309be1df1e5fd86b4f713623e97d542f7a7229008a4b99cd2bab113e93272	twelve transactions: collateral return, collateral input, mint, one output with a hundred assets
+babbage-mint-three	preprod	11868082	004c6420ba2111c728e35495806e736431c1ed40d688c461712d6d3eb0ad2e90	25 transactions, three with a mint field
+babbage-invalid	preprod	12912856	d61876a47a9819a917abac2f5ce863c03a6816deb75876cb1ab99747ea3bc515	a transaction whose scripts failed validation
+babbage-run-1	preprod	12918089	0366ebd2de23df7a5acb0cd6b1e1005faa7c2d164a37d6715b4a21f0a536f8c7	first of four consecutive blocks with many transactions
+babbage-run-2	preprod	12918102	af5600c58e0d343287f4392e84b8844866c0154442469d7332b72dbb3b961eed	second of four consecutive blocks
+babbage-run-3	preprod	12918106	7275aac021b5c08edea38c7624fad9662a2d53f058d1077d52664b645f0d18c1	third of four consecutive blocks
+babbage-run-4	preprod	12918109	9c71338b8766daf6c85babf9b219235b6f3cec1571ba040c9e20686713ae6533	fourth of four consecutive blocks
+babbage-burn	preprod	12006405	7da2c28457d5b280853977cb0eb5fc8411cee089470c346d3afd7bd222f8b1a4	ten transactions, one of them burns tokens
+conway-reference-inputs	preprod	70191855	5269f78b2e8a3e1ad5b2f302576c33d84130b9da1058fca4fcdda57b7bb312e1	Conway block: thirteen transactions, eleven with reference inputs, mint and burn fields
+conway-invalid	preprod	73260920	1e14fdaa5daa910f9afd0bf9e3c018716dbfc252b4d074f943d77382c02f8eeb	Conway block with a transaction whose scripts failed validation
+lineage-1	preprod	133795184	768a1452dadaff0ed77e779005a3a8e71ba45f25367e3c3043dbd40b3bf53e9c	block 1 of the lineage of one registry thread token (mint and three moves)
+lineage-2	preprod	133795228	8aec09463d7ad107260a4f16f70dbc6c8c8cf2d22da6a4c95dc98f6a11877872	block 2 of the lineage of one registry thread token (mint and three moves)
+lineage-3	preprod	133795244	ccd1ae36a8fec838f7b2e474de5ff7c16b98bcb775601614ff2b422d89de8adb	block 3 of the lineage of one registry thread token (mint and three moves)
+lineage-4	preprod	133795473	347a830c6550ba79ecfc3e8c39fb60516378509189d996da8d2d2eb4dba7e202	block 4 of the lineage of one registry thread token (mint and three moves)

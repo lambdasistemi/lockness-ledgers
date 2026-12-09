@@ -8,6 +8,7 @@ theme:
 nav:
   - Home: index.md
   - Sizing report: sizing.md
+  - Archive and lineage scanner: archive-scanner.md
 plugins:
   - search
 markdown_extensions:

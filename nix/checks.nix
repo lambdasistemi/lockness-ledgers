@@ -1,4 +1,4 @@
-{ pkgs, site, src }:
+{ pkgs, site, src, components, lintPkgs, haskellChecks }:
 let
   # A static HTTP server standing in for the sync service of the fixtures; in
   # "moving" mode every /metrics answer reports a later block.
@@ -315,6 +315,18 @@ let
         expect_cell "$t/page.md" preprod "Address tree" 3 "pending (memory was not readable)"
         expect_cell "$t/page.md" preprod "Address tree" 2 "50.0 GiB [^preprod-address-tree-tip]"
 
+        # A result that says why it gives no figure: its own reason is the cell, not the one of the part.
+        t=$work/own-reason
+        cp -r "$work/base" "$t"
+        jq 'del(.duration_s, .duration_resolution_s) + {pending_reason: "scan resumed; total time not measured"}' "$work/base/mainnet/address-tree-sync.json" >"$t/mainnet/address-tree-sync.json"
+        cp "$work/page.md" "$t/page.md"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" mainnet "Address tree" 1 "pending (scan resumed; total time not measured)"
+        expect_cell "$t/page.md" mainnet "Address tree" 2 "pending (sync in progress at slot 9999)"
+        jq 'del(.duration_s, .duration_resolution_s)' "$work/base/mainnet/address-tree-sync.json" >"$t/mainnet/address-tree-sync.json"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" mainnet "Address tree" 1 "pending (fixture reason for mainnet/address-tree)"
+
         # Each mutation must apply (the file changes) and must be refused with a
         # diagnostic naming the file and the field.
         refuse() {
@@ -376,6 +388,35 @@ let
         cp "$work/page.md" "$t/page.md"
         bash scripts/report.sh --results "$t" --page "$t/page.md"
         expect_cell "$t/page.md" mainnet "Address tree" 1 "pending (fixture reason for mainnet/address-tree)"
+
+        # The published readiness bound never rounds down: the duration and the gap are upper bounds.
+        # Each pair is (duration, gap, expected cell); the boundaries sit one second past a display step.
+        n=0
+        while IFS='|' read -r duration gap want; do
+          n=$((n + 1))
+          t=$work/bound-$n
+          cp -r "$work/base" "$t"
+          jq --argjson d "$duration" --argjson g "$gap" '.duration_s = $d | .duration_resolution_s = $g' "$work/base/mainnet/address-tree-sync.json" >"$t/mainnet/address-tree-sync.json"
+          cp "$work/page.md" "$t/page.md"
+          bash scripts/report.sh --results "$t" --page "$t/page.md"
+          expect_cell "$t/page.md" mainnet "Address tree" 1 "$want [^mainnet-address-tree-sync]"
+        done <<'BOUNDS'
+        7200|120|2.0 h (up to 2.0 min late)
+        7201|121|2.1 h (up to 2.1 min late)
+        7200|119|2.0 h (up to 119 s late)
+        7200|3599|2.0 h (up to 60.0 min late)
+        7200|3600|2.0 h (up to 1.0 h late)
+        7200|3601|2.0 h (up to 1.1 h late)
+        7200|3610|2.0 h (up to 1.1 h late)
+        3601|60|1.1 h (up to 60 s late)
+        3599|60|60.0 min (up to 60 s late)
+        60|59|1.0 min (up to 59 s late)
+        66|59|1.1 min (up to 59 s late)
+        7200|132|2.0 h (up to 2.2 min late)
+        7200|660|2.0 h (up to 11.0 min late)
+        61|59|1.1 min (up to 59 s late)
+        BOUNDS
+        echo "ok   the readiness bound is rounded up, never down"
 
         # Paths outside the repository results are refused unless fixtures are declared.
         t=$work/confined
@@ -588,6 +629,8 @@ let
         pkgs.findutils
         pkgs.diffutils
         pkgs.python3
+        pkgs.just
+        pkgs.bash
       ];
       text = ''
         work=$(mktemp -d)
@@ -923,6 +966,243 @@ let
           exit 1
         fi
         grep -qF "unknown network" "$work/err"
+        # the ci recipe, against stand-ins for the tools it calls
+        (
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        mkdir "$work/bin"
+        # the sandbox has no /usr/bin/env: the recipe body runs unchanged under an explicit interpreter
+        sed 's|^    #!/usr/bin/env bash$|    #!${pkgs.bash}/bin/bash|' justfile >"$work/justfile"
+        grep -qF "#!${pkgs.bash}/bin/bash" "$work/justfile"
+        TMPDIR=$work
+        export TMPDIR
+
+        # Stand-ins for the tools the recipe calls; each records its calls and answers as the case says.
+        cat >"$work/bin/nix" <<'FAKE'
+        #!${pkgs.bash}/bin/bash
+        echo "nix $*" >>"$LOG"
+        case "$1" in
+          eval)
+            case "$FAKE_LIST" in
+              fails) echo "error: flake evaluation failed" >&2; exit 1 ;;
+              empty) echo '[]' ;;
+              garbage) echo 'not json' ;;
+              two) echo '["alpha","beta"]' ;;
+            esac ;;
+          build) [ "$FAKE_BROKEN_CHECK" != "''${3##*.}" ] || exit 1 ;;
+        esac
+        FAKE
+        cat >"$work/bin/git" <<'FAKE'
+        #!${pkgs.bash}/bin/bash
+        echo "git $*" >>"$LOG"
+        [ "$FAKE_PAGE" != changed ] || exit 1
+        FAKE
+        chmod +x "$work/bin/nix" "$work/bin/git"
+
+        # run_ci <list> <broken check> <page>: the recipe against the stand-ins, its exit status in $status
+        run_ci() {
+          LOG=$work/log
+          FAKE_LIST=$1
+          FAKE_BROKEN_CHECK=$2
+          FAKE_PAGE=$3
+          export LOG FAKE_LIST FAKE_BROKEN_CHECK FAKE_PAGE
+          : >"$LOG"
+          status=0
+          PATH=$work/bin:$PATH just --justfile "$work/justfile" --working-directory . ci >"$work/out" 2>&1 || status=$?
+        }
+        ran() { grep -qF -- "$1" "$work/log"; }
+
+        # Positive control: every discovered check is built, the report is regenerated and compared.
+        run_ci two none same
+        if [ "$status" -ne 0 ]; then
+          cat "$work/out" >&2
+          echo "FAIL the recipe rejected a healthy run" >&2
+          exit 1
+        fi
+        ran "nix build -L .#checks.x86_64-linux.alpha"
+        ran "nix build -L .#checks.x86_64-linux.beta"
+        ran "nix develop -c just report"
+        ran "git diff --exit-code docs/sizing.md"
+        echo "ok   a healthy run builds every discovered check and compares the report"
+
+        refused() {
+          if [ "$status" -eq 0 ]; then
+            cat "$work/out" >&2
+            echo "FAIL $1: the recipe succeeded" >&2
+            exit 1
+          fi
+          echo "ok   $1 refused (exit $status)"
+        }
+        nothing_after_discovery() {
+          if ran "nix build" || ran "nix develop" || ran "git diff"; then
+            echo "FAIL work went on after $1" >&2
+            exit 1
+          fi
+        }
+
+        run_ci two beta same
+        refused "a failing check"
+        ran "nix build -L .#checks.x86_64-linux.beta"
+        if ran "nix develop"; then
+          echo "FAIL the report was regenerated after a failing check" >&2
+          exit 1
+        fi
+
+        run_ci fails none same
+        refused "a failing check discovery"
+        nothing_after_discovery "the discovery failed"
+
+        run_ci garbage none same
+        refused "a discovery whose names cannot be read"
+        nothing_after_discovery "the names could not be read"
+
+        run_ci empty none same
+        refused "a discovery that finds nothing"
+        grep -qiF "no checks" "$work/out"
+        nothing_after_discovery "no check was discovered"
+
+        run_ci two none changed
+        refused "a report that differs from the committed page"
+        )
+        # the recipes of the archive scanner, against a stand-in of the scanner
+        (
+        w=$(mktemp -d)
+        trap 'rm -rf "$w"' EXIT
+        mkdir -p "$w/results/preprod" "$w/root/preprod/archive/db" "$w/bin"
+        jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk"}}}' >"$w/results/host.json"
+        cat >"$w/bin/scanner" <<'FAKE'
+        #!${pkgs.bash}/bin/bash
+        # a stand-in of archive-scan: the answer of each subcommand, or a failure
+        sub=$1
+        shift
+        [ -z "$FAKE_MARKER" ] || touch "$FAKE_MARKER"
+        [ "$FAKE_MODE" != fail ] || exit 3
+        while [ $# -gt 0 ]; do
+          case $1 in
+            --output-dir | --output) target=$2; shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        point='{"slot": 5000, "block_hash": "'$(printf 'a%.0s' $(seq 1 64))'"}'
+        case $sub in
+          scan)
+            reached=true
+            [ "$FAKE_MODE" != short ] || reached=false
+            echo '{"network": "preprod", "blocks": 1000, "transactions": 4000, "outputs_created": 9000, "first": '"$point"', "last": '"$point"', "started_utc": "2026-12-09T00:00:00Z", "finished_utc": "2026-12-09T01:00:00Z", "seconds": 3600.4, "reached_tip": '$reached', "live_outputs": 12}' >"$target/scan-summary.json" ;;
+          sizes)
+            echo '{"network": "preprod", "chain_point": '"$point"', "directory_bytes": 1000000, "columns": [{"name": "tx_index", "entries": 10, "key_bytes": 320, "value_bytes": 450}, {"name": "blocks", "entries": 2, "key_bytes": 16, "value_bytes": 200}, {"name": "spent_by", "entries": 20, "key_bytes": 720, "value_bytes": 640}, {"name": "asset_txs", "entries": 5, "key_bytes": 400, "value_bytes": 0}, {"name": "filtered", "entries": 3, "key_bytes": 96, "value_bytes": 3000}, {"name": "live", "entries": 1, "key_bytes": 36, "value_bytes": 57}, {"name": "rollback", "entries": 2, "key_bytes": 16, "value_bytes": 70}]}' ;;
+          fetch-sample)
+            printf 'transaction\tstatus\tslot\tvalid\tbytes\tindex_s\tblock_s\textract_s\ttotal_s\n' >"$target"
+            for i in 1 2 3 4; do printf 'tx%s\tok\t%s\tTrue\t%s\t0.001\t0.0%s\t0.002\t0.0%s\n' "$i" "$i" "$((i * 100))" "$i" "$i" >>"$target"; done
+            printf 'txr\trefused UnknownTransaction\n' >>"$target"
+            echo '{"network": "preprod", "chain_point": '"$point"', "seed": 1, "requested": 5, "answered": 4, "refused": 1}' ;;
+          lineage-sample)
+            printf 'asset\tkind\toutcome\tlinks_or_output_bytes\tbytes\tseconds\n' >"$target"
+            printf 'p.n1\twalk\tmint\t3\t900\t0.5\np.n1\treadback\tok\t80\t300\t0.2\np.n2\twalk\tbroken: NoCarrier\t2\t600\t0.4\np.n2\treadback\tok\t90\t310\t0.1\npolicy\treplay\tcomplete\t7\t2000\t1.5\n' >>"$target"
+            echo '{"network": "preprod", "chain_point": '"$point"', "policy": "x", "assets": 2, "replay_complete": true, "replay_issues": 0}' ;;
+        esac
+        FAKE
+        chmod +x "$w/bin/scanner"
+        LOCKNESS_FIXTURES=1 SIZING_ROOT=$w/root RESULTS_DIR=$w/results ARCHIVE_SCAN=$w/bin/scanner \
+          POLICY=$(printf 'c%.0s' $(seq 1 56)) WINDOW_START_SLOT=100 MIN_FREE_GB=0 FAKE_MODE=ok
+        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR ARCHIVE_SCAN POLICY WINDOW_START_SLOT MIN_FREE_GB FAKE_MODE
+        sums() { (cd "$w/results/preprod" && { sha256sum -- * 2>/dev/null || true; } | sort); }
+        refuses() {  # <name> <command...>: it fails and leaves every result as it was
+          local name=$1 before after
+          shift
+          before=$(sums)
+          if "$@" 2>"$w/err"; then
+            echo "FAIL $name: the recipe succeeded" >&2
+            exit 1
+          fi
+          after=$(sums)
+          [ "$before" = "$after" ] || { echo "FAIL $name: a result changed" >&2; exit 1; }
+          echo "ok   $name refused"
+        }
+
+        bash scripts/archive-scan.sh preprod
+        r=$w/results/preprod/archive-index-sync.json
+        jq -e '.part == "archive-index" and .status == "measured" and .hardware == "fixture-host" and .chain_point.slot == 5000 and .live_outputs == 12 and .window_start_slot == 100 and .pending_reason == "initial-scan time published separately" and (has("duration_s") | not) and (has("blocks") | not) and (has("last_invocation") | not)' "$r" >/dev/null
+        [ "$(jq -r '.raw[0].sha256' "$r")" = "$(sha256sum "$w/results/preprod/archive-scan-summary.txt" | cut -d' ' -f1)" ]
+        echo "ok   archive-scan publishes the chain point of the last block and no duration"
+        refuses archive-scan-invalid-network bash scripts/archive-scan.sh ../preprod
+        refuses archive-scan-unknown-network bash scripts/archive-scan.sh nowhere
+        refuses archive-scan-failed-scanner env FAKE_MODE=fail bash scripts/archive-scan.sh preprod
+        refuses archive-scan-short-of-the-tip env FAKE_MODE=short bash scripts/archive-scan.sh preprod
+        refuses archive-scan-below-the-disk-floor env MIN_FREE_GB=999999999 bash scripts/archive-scan.sh preprod
+        refuses archive-scan-without-policy env SIZING_ROOT="$w/fresh" POLICY= bash scripts/archive-scan.sh preprod
+        refuses archive-scan-without-window env SIZING_ROOT="$w/fresh" WINDOW_START_SLOT= bash scripts/archive-scan.sh preprod
+        refuses archive-scan-bad-start-point bash scripts/archive-scan.sh preprod 12 nothex
+        # a rerun relaunches exactly the recorded command: another policy or window is refused
+        grep -q "^command=$w/bin/scanner scan --network preprod " "$w/root/preprod/archive/run.env"
+        refuses archive-scan-another-policy env POLICY="$(printf 'd%.0s' $(seq 1 56))" bash scripts/archive-scan.sh preprod
+        refuses archive-scan-another-window env WINDOW_START_SLOT=999 bash scripts/archive-scan.sh preprod
+        env -u POLICY -u WINDOW_START_SLOT bash scripts/archive-scan.sh preprod
+        echo "ok   a rerun takes the policy and the window from the recorded launch"
+        # the free space is read in bytes: before the scan a volume below the floor by half a GiB
+        # does not pass as 30 GiB, and the scanner is not started; after the scan a volume that fell
+        # below the floor publishes nothing, the scanner having run
+        mkdir -p "$w/dfbin"
+        cat >"$w/dfbin/df" <<'FAKEDF'
+        #!${pkgs.bash}/bin/bash
+        echo Avail
+        if [ -e "$FAKE_MARKER" ]; then echo "$DF_AFTER"; else echo "$DF_BEFORE"; fi
+        FAKEDF
+        chmod +x "$w/dfbin/df"
+        gib=1073741824
+        rm -f "$w/ran"
+        refuses archive-scan-below-the-floor-after-the-scan env PATH="$w/dfbin:$PATH" FAKE_MARKER="$w/ran" DF_BEFORE=$((100 * gib)) DF_AFTER=$((5 * gib)) MIN_FREE_GB=10 bash scripts/archive-scan.sh preprod
+        [ -e "$w/ran" ] || { echo "FAIL the scanner did not run: the refusal did not come from the reading after it" >&2; exit 1; }
+        echo "ok   the scanner ran and the reading after it refused the publication"
+        rm -f "$w/ran"
+        refuses archive-scan-half-a-gib-below-the-floor env PATH="$w/dfbin:$PATH" FAKE_MARKER="$w/ran" DF_BEFORE=$((30 * gib - gib / 2)) DF_AFTER=$((100 * gib)) MIN_FREE_GB=30 bash scripts/archive-scan.sh preprod
+        [ ! -e "$w/ran" ] || { echo "FAIL the scanner started below the floor" >&2; exit 1; }
+        echo "ok   29.5 GiB do not pass a floor of 30 GiB and the scanner is not started"
+        rm -f "$w/ran"
+        env PATH="$w/dfbin:$PATH" FAKE_MARKER="$w/ran" DF_BEFORE=$((30 * gib)) DF_AFTER=$((30 * gib)) MIN_FREE_GB=30 bash scripts/archive-scan.sh preprod
+        [ -e "$w/ran" ] || { echo "FAIL the scanner did not run at the floor" >&2; exit 1; }
+        echo "ok   a volume exactly at the floor runs and publishes"
+        # a run.env written by hand, as the official launches are, is relaunched as it stands
+        mkdir -p "$w/hand/preprod/archive"
+        printf 'start_utc=2026-12-09T00:00:00Z\nrevision=abc\ncommand=%s scan --network preprod --database %s/db --output-dir %s --policy %s --window-start-slot 100 --stop-at-tip\n' "$w/bin/scanner" "$w/hand/preprod/archive" "$w/hand/preprod/archive" "$POLICY" >"$w/hand/preprod/archive/run.env"
+        env SIZING_ROOT="$w/hand" bash scripts/archive-scan.sh preprod
+        echo "ok   a run.env of the official launches is relaunched as it stands"
+
+        bash scripts/archive-sizes.sh preprod
+        jq -e '.db_bytes == 986 and .entries == {tx_index: 10, blocks: 2} and .directory_bytes == 1000000 and .engine_log_bytes == 86' "$w/results/preprod/archive-index-tip.json" >/dev/null
+        jq -e '.db_bytes == 3189 and .part == "archive-copy"' "$w/results/preprod/archive-copy-tip.json" >/dev/null
+        jq -e '.db_bytes == 1760 and .part == "lineage-indexes"' "$w/results/preprod/lineage-indexes-tip.json" >/dev/null
+        echo "ok   archive-sizes publishes the bytes of the columns of each part"
+        # a completed scan and its sizes reach the report: the sizes are published, the duration is pending
+        mkdir -p "$w/rep"
+        jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$w/results/pending.json"
+        printf '# Page\n\n<!-- report:begin preprod -->\n<!-- report:end preprod -->\n\n<!-- report:begin mainnet -->\n<!-- report:end mainnet -->\n' >"$w/rep/page.md"
+        bash scripts/report.sh --results "$w/results" --page "$w/rep/page.md"
+        row=$(grep -F '| Archive index |' "$w/rep/page.md" | head -n 1)
+        case $row in
+          *"| pending (initial-scan time published separately) | "*"[^preprod-archive-index-tip]"*) ;;
+          *) echo "FAIL the archive index row does not show the pending duration and the published size: $row" >&2; exit 1 ;;
+        esac
+        echo "ok   a completed scan publishes its sizes and the pending initial-scan cell"
+        refuses archive-sizes-failed-scanner env FAKE_MODE=fail bash scripts/archive-sizes.sh preprod
+        refuses archive-sizes-invalid-network bash scripts/archive-sizes.sh ../preprod
+
+        bash scripts/archive-fetch-sample.sh preprod 5
+        jq -e '.answered == 4 and .refused == 1 and .transaction_bytes.p50 == 200 and .transaction_bytes.max == 400 and .latency_ms.index.p50 == 1 and .latency_ms.total.max == 40 and .chain_point.slot == 5000' "$w/results/preprod/archive-index-requests.json" >/dev/null
+        [ "$(jq -r '.raw[0].sha256' "$w/results/preprod/archive-index-requests.json")" = "$(sha256sum "$w/results/preprod/archive-index-requests.tsv" | cut -d' ' -f1)" ]
+        echo "ok   archive-fetch-sample reports the stages of the fetches that were answered, refusals apart"
+        refuses archive-fetch-sample-failed-scanner env FAKE_MODE=fail bash scripts/archive-fetch-sample.sh preprod 5
+        refuses archive-fetch-sample-bad-count bash scripts/archive-fetch-sample.sh preprod zero
+        refuses archive-fetch-sample-invalid-network bash scripts/archive-fetch-sample.sh ../preprod 5
+
+        bash scripts/lineage-sample.sh preprod "$POLICY"
+        jq -e '.assets == 2 and .walks.count == 2 and .walks.reached_mint == 1 and .walks.not_reached == 1 and .readbacks.failed == 0 and .replay.outcome == "complete" and .replay.transactions == 7' "$w/results/preprod/lineage-indexes-requests.json" >/dev/null
+        echo "ok   lineage-sample counts a walk that does not reach the mint as not reached"
+        refuses lineage-sample-failed-scanner env FAKE_MODE=fail bash scripts/lineage-sample.sh preprod "$POLICY"
+        refuses lineage-sample-bad-policy bash scripts/lineage-sample.sh preprod nothex
+        refuses lineage-sample-invalid-network bash scripts/lineage-sample.sh ../preprod "$POLICY"
+        echo "ok   recipes-archive-and-lineage"
+        )
         echo "recipes-on-fixtures: all fixture cases behave as stated"
       '';
     };
@@ -946,4 +1226,51 @@ let
 
   apps = builtins.mapAttrs mkApp scripts;
 in
-(builtins.mapAttrs mkCheck scripts) // { inherit apps; }
+let
+  haskellSources = "app src test";
+
+  lintCheck = name: tools: command:
+    pkgs.runCommand name { nativeBuildInputs = tools; } ''
+      set -euo pipefail
+      export HOME=$TMPDIR
+      cp -r ${src} source
+      cd source
+      files=$(find ${haskellSources} -name '*.hs' | sort)
+      test -n "$files"
+      ${command}
+      touch $out
+    '';
+in
+(builtins.mapAttrs mkCheck scripts)
+// {
+  inherit apps;
+
+  # The library and the executable build from the pinned project, and the executable starts.
+  archive-build = pkgs.runCommand "archive-build" { } ''
+    test -e ${components.library}
+    ${components.exes.archive-scan}/bin/archive-scan --help >/dev/null
+    touch $out
+  '';
+
+  # The tests run inside the derivation: its log is the evidence.
+  archive-tests = haskellChecks.archive-tests;
+
+  cabal-check = pkgs.runCommand "cabal-check" { nativeBuildInputs = [ lintPkgs.cabal-install ]; } ''
+    set -euo pipefail
+    export HOME=$TMPDIR
+    cp -r ${src} source
+    cd source
+    cabal check
+    touch $out
+  '';
+
+  fourmolu = lintCheck "fourmolu" [ lintPkgs.haskellPackages.fourmolu ] ''
+    # shellcheck disable=SC2086
+    fourmolu --mode check $files
+  '';
+
+  hlint = lintCheck "hlint" [ lintPkgs.haskellPackages.hlint ] ''
+    # shellcheck disable=SC2086
+    hlint $files
+  '';
+}

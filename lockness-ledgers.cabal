@@ -1,0 +1,138 @@
+cabal-version:   3.4
+name:            lockness-ledgers
+version:         0.1.0.0
+synopsis:        Archive and lineage scanner of the Lockness ledger provider
+description:
+  Follows a Cardano network over node-to-client chain sync and builds
+  one RocksDB database of transaction ids, spent outputs, asset
+  movements and a filtered copy of transactions, to measure what the
+  archive and lineage indexes of the provider cost.
+
+license:         Apache-2.0
+license-file:    LICENSE
+author:          Paolo Veronelli
+maintainer:      paolo.veronelli@gmail.com
+category:        Cardano
+build-type:      Simple
+extra-doc-files: README.md
+
+common warnings
+  ghc-options:
+    -Wall -Wunused-imports -Wmissing-export-lists -Wname-shadowing
+    -Wredundant-constraints
+
+  default-extensions:
+    DerivingStrategies
+    ImportQualifiedPost
+    LambdaCase
+    OverloadedStrings
+    ScopedTypeVariables
+    StrictData
+    TypeApplications
+
+library
+  import:           warnings
+  hs-source-dirs:   src
+  default-language: GHC2021
+  exposed-modules:
+    Lockness.Ledgers.Archive.Columns
+    Lockness.Ledgers.Archive.Extract
+    Lockness.Ledgers.Archive.Fetch
+    Lockness.Ledgers.Archive.Lineage
+    Lockness.Ledgers.Archive.Node
+    Lockness.Ledgers.Archive.Scan
+    Lockness.Ledgers.Archive.Stream
+    Lockness.Ledgers.Archive.Types
+
+  build-depends:
+    , base >=4 && <5
+    , base16-bytestring
+    , binary
+    , bytestring
+    , cardano-crypto-class
+    , cborg
+    , cardano-crypto-wrapper
+    , cardano-ledger-allegra
+    , cardano-ledger-alonzo
+    , cardano-ledger-babbage
+    , cardano-ledger-binary
+    , cardano-ledger-byron
+    , cardano-ledger-core
+    , cardano-ledger-mary
+    , cardano-ledger-read
+    , cardano-node-clients
+    , cardano-node-clients:block-indexer
+    , chain-follower
+    , containers
+    , directory
+    , contra-tracer
+    , data-default-class
+    , dependent-map
+    , dependent-sum
+    , filepath
+    , lens
+    , microlens
+    , ouroboros-consensus
+    , ouroboros-consensus:cardano
+    , ouroboros-consensus:protocol
+    , ouroboros-network:api
+    , rocksdb-haskell-jprupp
+    , rocksdb-kv-transactions
+    , rocksdb-kv-transactions:kv-transactions
+    , some
+    , stm
+    , time
+
+executable archive-scan
+  import:           warnings
+  hs-source-dirs:   app/archive-scan
+  main-is:          Main.hs
+  default-language: GHC2021
+  ghc-options:      -threaded -rtsopts -with-rtsopts=-N
+  build-depends:
+    , aeson
+    , aeson-pretty
+    , base >=4 && <5
+    , base16-bytestring
+    , bytestring
+    , containers
+    , directory
+    , filepath
+    , lockness-ledgers
+    , optparse-applicative
+    , text
+    , time
+
+test-suite archive-tests
+  import:           warnings
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          Main.hs
+  default-language: GHC2021
+  ghc-options:      -threaded
+  other-modules:
+    Test.Archive
+    Test.ColumnsSpec
+    Test.ConfigSpec
+    Test.Cbor
+    Test.ExtractSpec
+    Test.FetchSpec
+    Test.LineageSpec
+    Test.Fixtures
+    Test.Independent
+    Test.Mutate
+    Test.ScanSpec
+    Test.StreamSpec
+
+  build-depends:
+    , base >=4 && <5
+    , base16-bytestring
+    , bytestring
+    , cardano-crypto-class
+    , cardano-node-clients
+    , containers
+    , directory
+    , filepath
+    , hspec
+    , lockness-ledgers
+    , rocksdb-kv-transactions:kv-transactions

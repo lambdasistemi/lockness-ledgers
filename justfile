@@ -30,8 +30,34 @@ ci:
     #!/usr/bin/env bash
     set -euo pipefail
     nix flake check --no-build
-    for check in $(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]'); do
+    names=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]')
+    if [[ -z $names ]]; then
+        echo "ci: the flake lists no checks; refusing to report success" >&2
+        exit 1
+    fi
+    mapfile -t checks <<<"$names"
+    for check in "${checks[@]}"; do
         nix build -L ".#checks.x86_64-linux.$check"
     done
     nix develop -c just report
     git diff --exit-code docs/sizing.md
+
+# Fetch the real blocks the tests read (needs the node socket of each network)
+fetch-fixtures:
+    bash scripts/fetch-fixtures.sh
+
+# Scan a network into the archive database: network, optionally a start slot and block hash
+archive-scan network *from:
+    bash scripts/archive-scan.sh {{network}} {{from}}
+
+# Count the entries and bytes of every column of the archive database
+archive-sizes network:
+    bash scripts/archive-sizes.sh {{network}}
+
+# Fetch n transactions drawn from the index and time each stage
+archive-fetch-sample network n:
+    bash scripts/archive-fetch-sample.sh {{network}} {{n}}
+
+# Walk, read back and replay the lineages of a policy
+lineage-sample network policy:
+    bash scripts/lineage-sample.sh {{network}} {{policy}}
