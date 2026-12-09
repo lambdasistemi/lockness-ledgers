@@ -1,21 +1,56 @@
 {
   "chain_point": {
-    "block_hash": "e1ca28e23f999fb3abe0fac3baaab5e5ece9e46d0fab6baf716a6995fd5cb00f",
-    "slot": 64310717
+    "block_hash": "b1afb920e2480d4f8a4a3982994e672c4d0f68a54e70457376d3e191389d8f21",
+    "slot": 141096645
   },
-  "elapsed_s": 3547,
+  "chain_point_source": "sample",
+  "db_bytes": 2348197475,
   "hardware": "sizing-host",
   "network": "preprod",
+  "observations": {
+    "first_ready_processed_slot": 141096645,
+    "first_ready_utc": "2026-12-09T01:31:16Z",
+    "restarted_utc": "2026-12-09T01:29:15Z",
+    "service_starts": 2,
+    "stop_ended_utc": "2026-12-09T01:15:33Z",
+    "stopped_utc": "2026-12-09T01:14:34Z"
+  },
   "part": "address-tree",
-  "processed_slot": 63710796,
+  "pending_reason": "sync restarted; phase times not measured",
+  "phases": [
+    {
+      "name": "restore",
+      "status": "pending (sync restarted; phase times not measured)"
+    },
+    {
+      "name": "replay",
+      "status": "pending (sync restarted; phase times not measured)"
+    },
+    {
+      "name": "readiness",
+      "status": "pending (sync restarted; phase times not measured)"
+    }
+  ],
   "raw": [
     {
       "file": "address-tree-run.env",
-      "sha256": "045832f56bad564b4f8e3b813a71aaad72d5051fa5c9e6c8d7fc96ca8b42c92c"
+      "sha256": "fb11f8d55adc7dd71ad822a6d0acf5036fe460be4f159626941a20bf9d298e3f"
     },
     {
       "file": "address-tree-samples.tsv",
-      "sha256": "5ae6d06eab4e717536d4d998ab4662d83b9d9d0c92185b24bf65c932494f362d"
+      "sha256": "b653bfd533e1b6b77131b67bdc18ff2162a251610ad4b81d3ec6cca8f2f5a652"
+    },
+    {
+      "file": "address-tree-starts.log",
+      "sha256": "cfa771e47dab119e1f3bada08fa977e7f0a5ef680c29887ba7dd5ba77bb98b35"
+    },
+    {
+      "file": "address-tree-samples-restart.tsv",
+      "sha256": "37dbab4beddc58a4b1cdcd60ec7b128d0dd3d924384719895b5e994d64aa5a0e"
+    },
+    {
+      "file": "address-tree-merkle-roots.raw",
+      "sha256": "fd157efdc15395d24ff4e7f7e90c9f557d5f430de6cc59e2867a35e3265fa239"
     }
   ],
   "recipe": "sync-summary preprod",
@@ -23,8 +58,6 @@
     "image": "ghcr.io/lambdasistemi/cardano-utxo-csmt/cardano-utxo-csmt:f513705",
     "image_id": "sha256:1c0c807bb1d6408ca9970ae9750d708a40a2ccd1f8247c3ccf0d477ad54032f0"
   },
-  "slots_per_s": 17950.9205,
   "started_utc": "2026-12-08T19:09:21Z",
-  "status": "in-progress",
-  "tip_slot": 141077222
+  "status": "measured"
 }

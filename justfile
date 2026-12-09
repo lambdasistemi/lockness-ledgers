@@ -61,3 +61,15 @@ archive-fetch-sample network n:
 # Walk, read back and replay the lineages of a policy
 lineage-sample network policy:
     bash scripts/lineage-sample.sh {{network}} {{policy}}
+
+# Storage and read latency of the retained chain points for four sampling intervals (environment: UNDO_RATE_PER_S, RATE_SOURCE, NODE_BYTES, NODE_BYTES_SOURCE, ARCHIVE_DIR)
+retained-curve network:
+    bash scripts/retained-curve.sh {{network}}
+
+# Operations, bytes and time to undo the last 2160 blocks (environment: UNDO_RATE_PER_S, RATE_SOURCE, ARCHIVE_DIR)
+rollback-depth network:
+    bash scripts/rollback-depth.sh {{network}}
+
+# Which configurations fit on the measuring host and on the machines of a sizes file
+fits network sizes:
+    bash scripts/fits.sh {{network}} {{sizes}}

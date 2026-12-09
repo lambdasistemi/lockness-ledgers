@@ -121,11 +121,11 @@ if (( starts != 1 )); then
   listed=
   for listing in "$base"/merkle-roots-*.json; do
     [[ -s $listing ]] || continue
-    cp "$listing" "$stage/address-tree-merkle-roots.json"
+    cp "$listing" "$stage/address-tree-merkle-roots.raw"
     listed=$(jq -ce --argjson s "$slot" 'map(select(.slotNo == $s)) | first | {slot: .slotNo, block_hash: .blockHash} | select(.block_hash != null)' \
-      "$stage/address-tree-merkle-roots.json" 2>/dev/null || true)
+      "$stage/address-tree-merkle-roots.raw" 2>/dev/null || true)
     [[ -n $listed ]] && break
-    rm -f "$stage/address-tree-merkle-roots.json"
+    rm -f "$stage/address-tree-merkle-roots.raw"
   done
   if [[ -n $point && -n $listed && $(jq -r .block_hash <<<"$point") != "$(jq -r .block_hash <<<"$listed")" ]]; then
     die "slot $slot is named by two sources with different block hashes: the sample $(jq -r .block_hash <<<"$point"), the retained listing $(jq -r .block_hash <<<"$listed")"
@@ -134,7 +134,7 @@ if (( starts != 1 )); then
     point=$listed
     point_source=retained-listing
   fi
-  [[ ! -s $stage/address-tree-merkle-roots.json ]] || raw_files+=(address-tree-merkle-roots.json)
+  [[ ! -s $stage/address-tree-merkle-roots.raw ]] || raw_files+=(address-tree-merkle-roots.raw)
   [[ -n $point ]] || die "the sample at slot $slot records no block hash for that slot and no retained listing holds it"
   raw_json=$(raw_list)
   result=$(jq -n \
@@ -154,7 +154,7 @@ if (( starts != 1 )); then
   jq -S . <<<"$result" >"$stage/address-tree-sync.json"
   publish "$network" "$stage" "${raw_files[@]}" address-tree-sync.json
   rm -f "$results/$network/address-tree-block-listing.raw" "$results/$network/address-tree-phases.log"
-  [[ -s $stage/address-tree-merkle-roots.json ]] || rm -f "$results/$network/address-tree-merkle-roots.json"
+  [[ -s $stage/address-tree-merkle-roots.raw ]] || rm -f "$results/$network/address-tree-merkle-roots.raw"
   exit 0
 fi
 

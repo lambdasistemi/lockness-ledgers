@@ -19,7 +19,7 @@ This service is the canonical [Lockness](https://github.com/lambdasistemi/lockne
 
 ## Status
 
-Bootstrap: the [constitution](.specify/memory/constitution.md) is in place; no provider code yet. First milestone: measure the time and space it takes to serve the seam with evidence. The [sizing report](https://lambdasistemi.github.io/lockness-ledgers/sizing/) holds the tables, generated from the committed results under `docs/results/`; each cell is measured, or says why it is pending.
+Measuring: the [constitution](.specify/memory/constitution.md) is in place and the first milestone is the sizing report: the time and space it takes to serve the seam with evidence. The [sizing report](https://lambdasistemi.github.io/lockness-ledgers/sizing/) holds the tables, the cost of retaining chain points, the rollback row and the configurations that fit on one machine, generated from the committed results under `docs/results/`; each cell is measured, an estimate that links its derivation, or says why it is pending.
 
 ## License
 

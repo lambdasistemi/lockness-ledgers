@@ -146,7 +146,8 @@ let
           awk -v net="$net" '
             $0 == "<!-- report:begin " net " -->" { on = 1; next }
             $0 == "<!-- report:end " net " -->" { on = 0 }
-            on && /^\|/ { print }
+            on && /^\|/ && !closed { print; seen = 1; next }
+            on && seen && !/^\|/ { closed = 1 }
           ' docs/sizing.md >"$work/$net.table"
           lines=$(wc -l <"$work/$net.table")
           if [ "$lines" -ne 8 ]; then
@@ -197,6 +198,18 @@ let
             esac
           done <"$work/$net.cells"
         done
+        # estimate-labelled: every link to a derivation lands on a derivation of the page, and an estimate cell carries one
+        grep -o '(#derivation-[^)]*)' docs/sizing.md | sort -u | tr -d '()#' >"$work/anchors" || true
+        while IFS= read -r anchor; do
+          if ! grep -qF "id=\"$anchor\"" docs/sizing.md; then
+            echo "report-matches-results: the page links the derivation $anchor and does not hold it" >&2
+            exit 1
+          fi
+        done <"$work/anchors"
+        if grep -E '^\|.*estimate: ' docs/sizing.md | grep -vqF '(#derivation-'; then
+          echo "report-matches-results: a row holds an estimate that links no derivation" >&2
+          exit 1
+        fi
         echo "report-matches-results: ''${#results[@]} results, 2 tables of 6 rows by 7 columns, page equals generator output"
       '';
     };
@@ -1457,7 +1470,7 @@ let
         refuses sync-summary-first-ready-without-its-point bash scripts/sync-summary.sh preprod
         jq -n --arg d "$hash_d" '[{blockHash: $d, merkleRoot: $d, slotNo: 100}]' >"$b/merkle-roots-20261209T013927Z.json"
         bash scripts/sync-summary.sh preprod
-        jq -e --arg h "$hash_d" '.chain_point == {slot: 100, block_hash: $h} and .chain_point_source == "retained-listing" and ([.raw[].file] | index("address-tree-merkle-roots.json") != null)' "$r" >/dev/null
+        jq -e --arg h "$hash_d" '.chain_point == {slot: 100, block_hash: $h} and .chain_point_source == "retained-listing" and ([.raw[].file] | index("address-tree-merkle-roots.raw") != null)' "$r" >/dev/null
         echo "ok   sync-summary takes the first-ready point from the retained listing when its sample carries none"
         cp "$w/restart.keep" "$b/samples-restart.tsv"
         rm -f "$b/merkle-roots-20261209T013927Z.json"
