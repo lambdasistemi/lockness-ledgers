@@ -5,7 +5,8 @@
 # The output list has one "<transaction id>#<index> <address>" per line
 # (default <root>/<network>/outputs-sample.txt). n of its lines are drawn with
 # a recorded seed (SEED, default 1). SAMPLE_SOURCE is required: it says how the
-# list was produced. Writes <results>/<network>/address-tree-requests.json and
+# list was produced. Writes <results>/<network>/address-tree-requests.json, the lines drawn from the list,
+# address-tree-requests-drawn.txt (the result names the path of the list, its line count, its sha256 and the seed), and
 # the raw observation of every request, address-tree-requests.tsv, which the
 # result names with its sha256.
 #
@@ -48,12 +49,12 @@ if [[ $(jq '.ready' <<<"$ready") != true ]]; then
      chain_point: $point, hardware: $hardware, processed_slot: $ready.processedSlot}' |
     jq -S . >"$stage/address-tree-requests.json"
   publish "$network" "$stage" address-tree-requests.json
-  rm -f "$results/$network/address-tree-requests.tsv"
+  rm -f "$results/$network/address-tree-requests.tsv" "$results/$network/address-tree-requests-drawn.txt"
   exit 0
 fi
 
 [[ $(wc -l <"$list") -ge $count ]] || die "$list holds fewer than $count outputs"
-shuf -n "$count" --random-source=<(yes "$seed" 2>/dev/null) "$list" >"$stage/drawn"
+shuf -n "$count" --random-source=<(yes "$seed" 2>/dev/null) "$list" >"$stage/address-tree-requests-drawn.txt"
 
 # one GET: prints "<status> <bytes> <seconds>"; a failed or truncated transfer is fatal
 timed_get() {
@@ -84,7 +85,7 @@ while read -r output address; do
   printf '%s\taddress\t%s\t%s\t%s\n' "$output" "$status" "$bytes" "$seconds" >>"$raw"
   [[ $status == 200 ]] || die "GET $api/utxos-by-address/$address answered $status"
   printf '%s\t%s\n' "$bytes" "$seconds" >>"$stage/address.tsv"
-done <"$stage/drawn"
+done <"$stage/address-tree-requests-drawn.txt"
 
 point_after=$(service_point "$api")
 answered=$(wc -l <"$stage/proof.tsv")
@@ -94,11 +95,12 @@ common=$(jq -n --arg network "$network" --arg hardware "$hardware" --argjson cou
   --arg source "$SAMPLE_SOURCE" --arg sha "$(sha256sum "$list" | cut -d' ' -f1)" --argjson seed "$seed" \
   --argjson answered "$answered" --argjson not_live "$not_live" \
   --arg rawsha "$(sha256sum "$raw" | cut -d' ' -f1)" \
-  --argjson drawn "$(cut -d' ' -f1 "$stage/drawn" | jq -R . | jq -s .)" '
+  --arg listpath "$list" --argjson listlines "$(wc -l <"$list")" --arg drawnsha "$(sha256sum "$stage/address-tree-requests-drawn.txt" | cut -d' ' -f1)" \
+  --argjson drawn "$(cut -d' ' -f1 "$stage/address-tree-requests-drawn.txt" | jq -R . | jq -s .)" '
   {recipe: "request-sample \($network) \($count)", network: $network, part: "address-tree",
    chain_point: $before, chain_point_after: $after, hardware: $hardware, outputs: $count, drawn: $drawn,
-   answered: $answered, not_live: $not_live, source: $source, list_sha256: $sha, seed: $seed,
-   raw: [{file: "address-tree-requests.tsv", sha256: $rawsha}],
+   answered: $answered, not_live: $not_live, source: $source, list_path: $listpath, list_lines: $listlines, list_sha256: $sha, seed: $seed,
+   raw: [{file: "address-tree-requests.tsv", sha256: $rawsha}, {file: "address-tree-requests-drawn.txt", sha256: $drawnsha}],
    status: (if $before != $after then "tip-moved" else "measured" end)}')
 
 if [[ $(jq -r .status <<<"$common") == tip-moved ]]; then
@@ -120,4 +122,4 @@ else
 fi
 
 jq -S . <<<"$result" >"$stage/address-tree-requests.json"
-publish "$network" "$stage" address-tree-requests.tsv address-tree-requests.json
+publish "$network" "$stage" address-tree-requests.tsv address-tree-requests-drawn.txt address-tree-requests.json
