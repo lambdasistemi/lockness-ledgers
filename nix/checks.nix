@@ -509,7 +509,7 @@ let
         expect_cell "$t/page.md" preprod "Address tree" 1 "pending (sync not at the tip)"
         # a sync that is not at the tip yields the pending cell and nothing else: no rate, no total
         [ ! -e "$t/preprod/address-tree-rates.json" ]
-        ! region "$t/page.md" "preprod" | grep -iqF "throughput"
+        if region "$t/page.md" "preprod" | grep -iqF "throughput"; then echo "FAIL a sync not at the tip publishes a rate" >&2; exit 1; fi
         got=$(cell "$t/page.md" preprod "Address tree" 4)
         case $got in
           "estimate: 2.0 min ([derivation](#derivation-preprod-address-tree-rollback))"*"[^preprod-address-tree-rollback]") ;;
@@ -810,7 +810,7 @@ let
 
         # the result and the report work together: a fallback summary must not break the report
         jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes", "fits") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$results/pending.json"
-        printf '<!-- report:begin preprod -->\n<!-- report:end preprod -->\n<!-- report:begin mainnet -->\n<!-- report:end mainnet -->\n' >"$work/seam-page.md"
+        { for n in preprod mainnet; do for k in "" 'curve ' 'fits ' 'derivations '; do printf '<!-- report:begin %s%s -->\n<!-- report:end %s%s -->\n' "$k" "$n" "$k" "$n"; done; done; } >"$work/seam-page.md"
         bash scripts/report.sh --results "$results" --page "$work/seam-page.md"
         grep -F '| Address tree | 2.0 min (up to 60 s late) [^preprod-address-tree-sync] |' "$work/seam-page.md" >/dev/null
         grep -F '[^preprod-address-tree-sync]: ' "$work/seam-page.md" | grep -Fq "resolved afterwards from the block listing of the service"
@@ -1276,7 +1276,7 @@ let
         # a completed scan and its sizes reach the report: the sizes are published, the duration is pending
         mkdir -p "$w/rep"
         jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes", "fits") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$w/results/pending.json"
-        printf '# Page\n\n<!-- report:begin preprod -->\n<!-- report:end preprod -->\n\n<!-- report:begin mainnet -->\n<!-- report:end mainnet -->\n' >"$w/rep/page.md"
+        { printf '# Page\n\n'; for n in preprod mainnet; do for k in "" 'curve ' 'fits ' 'derivations '; do printf '<!-- report:begin %s%s -->\n<!-- report:end %s%s -->\n\n' "$k" "$n" "$k" "$n"; done; done; } >"$w/rep/page.md"
         bash scripts/report.sh --results "$w/results" --page "$w/rep/page.md"
         row=$(grep -F '| Archive index |' "$w/rep/page.md" | head -n 1)
         case $row in

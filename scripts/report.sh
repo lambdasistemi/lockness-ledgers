@@ -3,13 +3,16 @@
 #
 # usage: report.sh [--results <dir>] [--page <file>]
 #
-# Each network has one region in the page, between the lines
-#   <!-- report:begin <network> -->   and   <!-- report:end <network> -->
+# Each network has four regions in the page, between the lines
+#   <!-- report:begin <name> -->   and   <!-- report:end <name> -->
+# where <name> is the network (the table of the parts), or curve, fits or derivations followed by the network.
 # Everything between them is replaced; everything else is left alone, so the
 # command is idempotent.
 #
 # Results: <results>/host.json, <results>/pending.json and
-# <results>/<network>/<part>-<kind>.json. Every result carries a chain point
+# <results>/<network>/<part>-<kind>.json, retained-points-curve.json and fits.json (files under inputs/ are inputs of
+# recipes, not results). A value that is an estimate says so in the result (an estimates entry and a derivation) and the
+# cell reads "estimate:" and links the derivation. Every result carries a chain point
 # (slot and block hash), a hardware reference that host.json defines, a status
 # (measured or in-progress) and the recipe that produced it. A result without
 # them, or a part without a result and without a pending reason, stops the
@@ -38,9 +41,11 @@ for f in "$results/host.json" "$results/pending.json" "$page"; do
   [[ -s $f ]] || { echo "report: missing or empty $f" >&2; exit 1; }
 done
 for net in "${networks[@]}"; do
-  for kind in begin end; do
-    grep -qxF "<!-- report:$kind $net -->" "$page" ||
-      { echo "report: $page lacks the line <!-- report:$kind $net -->" >&2; exit 1; }
+  for name in "$net" "curve $net" "fits $net" "derivations $net"; do
+    for kind in begin end; do
+      grep -qxF "<!-- report:$kind $name -->" "$page" ||
+        { echo "report: $page lacks the line <!-- report:$kind $name -->" >&2; exit 1; }
+    done
   done
 done
 
@@ -130,6 +135,10 @@ def hardware_text($h):
     ([$h.data_volume.type, $h.data_volume.model] | map(select(. != null)) | join(" ") | select(. != "")) ]
   | join(", ");
 def escape: gsub("\\|"; "\\|");
+def f2: (. * 100 | round) as $n | "\($n / 100 | floor).\(($n % 100) | if . < 10 then "0\(.)" else "\(.)" end)";
+def latency: if . < 1 then "\(. * 1000 | f1) ms" elif . < 60 then "\(f1) s" elif . < 3600 then "\(. / 60 | f1) min" else "\(. / 3600 | f1) h" end;
+def interval_label: {"every-block": "every block", "every-10-blocks": "every 10 blocks", "every-hour": "every hour", "every-epoch": "every epoch", "none": "none"}[.] // .;
+def point_note($fn; $r; $hid; $hw): "[^\($fn)]: slot \($r.chain_point.slot), block \($r.chain_point.block_hash), hardware \($hid) (\(hardware_text($hw)))";
 
 $host[0].hardware as $hw
 | ($hw.id) as $hid
@@ -139,8 +148,10 @@ $host[0].hardware as $hw
      | ($f | split("/")) as [$net, $file]
      | (if ($r.recipe | type) != "string" then "\($f): missing recipe" else empty end),
        (if $r.network != $net then "\($f): network is \($r.network), expected \($net)" else empty end),
-       ($file | sub("-(sync|tip|requests|rollback)\\.json$"; "")) as $filepart
+       (if $file == "fits.json" then "fits" elif $file == "retained-points-curve.json" then "retained-points" else ($file | sub("-(sync|tip|requests|rollback)\\.json$"; "")) end) as $filepart
          | (if $r.part != $filepart then "\($f): part is \($r.part), expected \($filepart)" else empty end),
+       (if ($r.estimates | type) == "object" and (($r.derivation | type) != "string" or ($r.derivation | test("^\\s*$"))) then "\($f): an estimate carries no derivation" else empty end),
+       (if ($file | endswith("-rollback.json")) and ($r.rollback_s | num) and ((($r.estimates // {}) | has("rollback_s")) | not) then "\($f): rollback_s is an estimate and the result does not label it" else empty end),
        (if (["measured", "in-progress", "tip-moved"] | index($r.status)) == null then "\($f): status must be measured, in-progress or tip-moved" else empty end),
        (if ($r.chain_point.slot | num | not) then "\($f): missing chain_point.slot" else empty end),
        (if ($r.chain_point.block_hash | type) != "string" then "\($f): missing chain_point.block_hash"
@@ -153,12 +164,12 @@ $host[0].hardware as $hw
        (if ($r.hardware | type) != "string" then "\($f): missing hardware"
         elif $r.hardware != $hid then "\($f): unknown hardware \($r.hardware)"
         else empty end),
-       (if ([parts[].id as $p | kinds[] as $k | "\($p)-\($k).json"] | index($file)) == null
+       (if ([parts[].id as $p | kinds[] as $k | "\($p)-\($k).json"] + ["fits.json", "retained-points-curve.json"] | index($file)) == null
         then "\($f): not the result of a part and a column kind" else empty end)
    ]) as $invalid
 | ([ $pend | to_entries[] | .key as $k | .value as $v
      | (if ($v | type) != "string" or ($v | test("^\\s*$")) then "pending reason for \($k) is empty or not text" else empty end),
-       (if ([ $net_list[] as $n | parts[] as $p | ("\($n)/\($p.id)", (columns[] | "\($n)/\($p.id)/\(.id)")) ] | index($k)) == null
+       (if ([ $net_list[] as $n | parts[] as $p | ("\($n)/\($p.id)", (columns[] | "\($n)/\($p.id)/\(.id)")) ] + [ $net_list[] as $n | "\($n)/fits" ] | index($k)) == null
         then "pending entry \($k) names no cell" else empty end)
    ]) as $pending_errors
 | [ $net_list[] as $net
@@ -173,13 +184,16 @@ $host[0].hardware as $hw
          (if $r == null then
             (if $reason != null then {text: "pending (\($reason | escape))"}
              else {err: "no result and no pending reason for \($ck)"} end)
+          elif $r.status == "in-progress" and $c.id == "sync" then
+            {text: "pending (sync not at the tip)"}
           elif $r.status == "in-progress" then
             {text: "pending (sync in progress at slot \($r.processed_slot // $r.chain_point.slot))"}
           elif $r.status == "tip-moved" then
             {text: "pending (tip moved during the sample from slot \($r.chain_point.slot) to slot \($r.chain_point_after.slot))"}
           else
             ($r | value($c.id)) as $v
-            | if $v != null then {text: "\($v) [^\($net)-\($p.id)-\($c.kind)]", footnote: "\($net)-\($p.id)-\($c.kind)", point: $r.chain_point, via: $r.chain_point_source}
+            | (($r.estimates // {}) | has("rollback_s")) as $est_rollback
+            | if $v != null then {text: (if $c.id == "rollback" and $est_rollback then "estimate: \($v) ([derivation](#derivation-\($net)-\($p.id)-\($c.kind))) [^\($net)-\($p.id)-\($c.kind)]" else "\($v) [^\($net)-\($p.id)-\($c.kind)]" end), footnote: "\($net)-\($p.id)-\($c.kind)", point: $r.chain_point, via: $r.chain_point_source}
               elif ($r.pending_reason | type) == "string" and ($r.pending_reason | test("\\S")) then {text: "pending (\($r.pending_reason | escape))"}
               elif $reason != null then {text: "pending (\($reason | escape))"}
               else {err: "field absent and no pending reason for \($ck)"} end
@@ -188,7 +202,7 @@ $host[0].hardware as $hw
 | if ($errors | length) > 0 then {errors: $errors}
   else
     {errors: [],
-     regions: ([ $net_list[] as $net
+     regions: (([ $net_list[] as $net
        | ([ "| Part | " + ([columns[].label] | join(" | ")) + " |",
             "|" + ([range(0; 8)] | map("---") | join("|")) + "|" ]
           + [ parts[] as $p
@@ -196,7 +210,37 @@ $host[0].hardware as $hw
        | ([ $cells[] | select(.net == $net and .cell.footnote != null) | {fn: .cell.footnote, point: .cell.point, via: .cell.via} ]
           | unique_by(.fn)
           | map("[^\(.fn)]: slot \(.point.slot), block \(.point.block_hash), hardware \($hid) (\(hardware_text($hw)))" + (if .via == "block-listing" then "; the block hash was resolved afterwards from the block listing of the service" else "" end))) as $notes
-       | {key: $net, value: ($table + (if ($notes | length) > 0 then ([""] + ($notes | map(., ""))[:-1]) else [] end) | join("\n"))} ] | from_entries)}
+       | ($res["\($net)/address-tree-sync.json"].phases // []) as $phases
+       | (if ($phases | length) > 0 then ["", "| Phase of the address-tree sync | Time |", "|---|---|"] + [$phases[] | "| \(.name) | \(.status // "\(.duration_s) s") |"] else [] end) as $phase_table
+       | {key: $net, value: ($table + $phase_table + (if ($notes | length) > 0 then ([""] + ($notes | map(., ""))[:-1]) else [] end) | join("\n"))} ] | from_entries)
+       + ([ $net_list[] as $net
+            | $res["\($net)/retained-points-curve.json"] as $cv
+            | "\($net)-retained-points-curve" as $fn
+            | {key: "curve-\($net)",
+               value: (if $cv == null then
+                         (if $pend["\($net)/retained-points"] != null then "pending (\($pend["\($net)/retained-points"] | escape))" else "pending (no curve and no reason)" end)
+                       else
+                         ([ "| Sampling interval | Retained points | Changed leaves per retained point | Storage per day | Read latency 1 interval back | 10 intervals back | 100 intervals back |", "|---|---|---|---|---|---|---|" ]
+                          + [ $cv.intervals[] | "| \(.name | interval_label) | \(.retained_points) | \(.leaves_per_point | f2) | estimate: \(.storage_bytes_per_day | bytes) ([derivation](#derivation-\($fn))) [^\($fn)] | estimate: \(.latency_s["1"] | latency) | estimate: \(.latency_s["10"] | latency) | estimate: \(.latency_s["100"] | latency) |" ]
+                          + [ "", point_note($fn; $cv; $hid; $hw) ]) | join("\n")
+                       end)} ] | from_entries)
+       + ([ $net_list[] as $net
+            | $res["\($net)/fits.json"] as $ft
+            | {key: "fits-\($net)",
+               value: (if $ft == null then
+                         (if $pend["\($net)/fits"] != null then "pending (\($pend["\($net)/fits"] | escape))" else "pending (no fits result and no reason)" end)
+                       else
+                         ([ "| Configuration | Retention | Disk | Memory | " + ([$ft.targets[].name] | join(" | ")) + " |", "|" + ([range(0; 4 + ($ft.targets | length))] | map("---") | join("|")) + "|" ]
+                          + [ $ft.configurations[]
+                              | . as $c
+                              | "| \($c.components | join(" + ")) | \(if $c.retention.interval == "none" then "none" else "\($c.retention.interval | interval_label), \($c.retention.days) days" end) | \(if $c.disk_bytes != null then ($c.disk_bytes | bytes) else "not established: \(($c.disk_missing // []) | join(", ")) not measured" end) | \(if $c.memory_bytes != null then ($c.memory_bytes | bytes) else "not established: \(($c.memory_missing // []) | join(", ")) not measured" end) | " + ([$c.verdicts[] | "disk \(.disk); memory \(.memory // "-")"] | join(" | ")) + " |" ])
+                         | join("\n")
+                       end)} ] | from_entries)
+       + ([ $net_list[] as $net
+            | [ $res | to_entries[] | select(.key | startswith("\($net)/")) | select((.value.derivation | type) == "string" and (.value.derivation | test("\\S")))
+                | (.key | split("/")[1] | sub("\\.json$"; "")) as $base
+                | "<h3 id=\"derivation-\($net)-\($base)\">\(if ($base | endswith("-rollback")) then "Rollback at maximum depth" else "Storage and read latency of the retained chain points" end)</h3>\n\n\(.value.derivation)\n" ] as $items
+            | {key: "derivations-\($net)", value: (if ($items | length) > 0 then ($items | join("\n")) else "No result of this network carries an estimate." end)} ] | from_entries))}
   end
 '
 
@@ -212,17 +256,20 @@ if [[ $(jq '.errors | length' "$out") -gt 0 ]]; then
 fi
 
 for net in "${networks[@]}"; do
-  jq -r --arg n "$net" '.regions[$n]' "$out" >"$tmp/$net.region"
+  for key in "$net" "curve-$net" "fits-$net" "derivations-$net"; do
+    jq -r --arg k "$key" '.regions[$k]' "$out" >"$tmp/$key.region"
+  done
 done
 
 awk -v dir="$tmp" '
-  /^<!-- report:begin (preprod|mainnet) -->$/ {
+  /^<!-- report:begin ((curve|fits|derivations) )?(preprod|mainnet) -->$/ {
+    key = ($3 == "curve" || $3 == "fits" || $3 == "derivations") ? $3 "-" $4 : $3
     print
-    while ((getline line < (dir "/" $3 ".region")) > 0) print line
+    while ((getline line < (dir "/" key ".region")) > 0) print line
     skipping = 1
     next
   }
-  /^<!-- report:end (preprod|mainnet) -->$/ { skipping = 0 }
+  /^<!-- report:end ((curve|fits|derivations) )?(preprod|mainnet) -->$/ { skipping = 0 }
   skipping { next }
   { print }
 ' "$page" >"$tmp/page.new"
