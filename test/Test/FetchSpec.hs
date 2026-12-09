@@ -7,9 +7,11 @@ module Test.FetchSpec (spec) where
 
 import Control.Monad (forM_)
 import Data.ByteString qualified as BS
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
 import Database.KV.Transaction (insert)
 import Lockness.Ledgers.Archive.Columns
+import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
 import Lockness.Ledgers.Archive.Fetch
 import Lockness.Ledgers.Archive.Node
     ( NodeConnection (..)
@@ -18,6 +20,7 @@ import Lockness.Ledgers.Archive.Node
 import Lockness.Ledgers.Archive.Scan
 import Lockness.Ledgers.Archive.Types
 import System.FilePath ((</>))
+import System.IO.Unsafe (unsafePerformIO)
 import Test.Archive
 import Test.Cbor (arrayItems)
 import Test.Fixtures
@@ -60,6 +63,35 @@ spec = describe "fetching a transaction by its identifier" $ do
                             blake2b (arrayItems (ftxBytes got) !! 0) `shouldBe` unTxId (ftxId got)
                             let FetchTimings index block extract = ftxTimings got
                             [index, block, extract] `shouldSatisfy` all (>= 0)
+
+    it
+        "ends the extraction stage after the identifier and the bytes of the transaction have been worked out"
+        $ withRun
+        $ \_ reader -> do
+            -- a clock that only the work of a stage moves: what is worked out
+            -- after a stamp is charged to no stage
+            ticks <- newIORef (0 :: Double)
+            let clock = readIORef ticks
+                worked amount x = unsafePerformIO (modifyIORef' ticks (+ amount) >> pure x)
+                slowly block =
+                    let facts = extractBlockFacts block
+                     in facts
+                            { bfTxs =
+                                [ tx
+                                    { tfId = worked 100 (tfId tx)
+                                    , tfBytes = worked 10 (tfBytes tx)
+                                    }
+                                | tx <- bfTxs facts
+                                ]
+                            }
+                want = txsOf (head' runFixtures) !! 1
+            result <-
+                fetchTransactionWith clock slowly reader node (TxId (etId want))
+            case result of
+                Left refusal -> expectationFailure (show refusal)
+                Right got -> do
+                    ftxTimings got `shouldBe` FetchTimings 0 0 110
+                    readIORef ticks `shouldReturn` 110
 
     it "refuses an identifier the index does not hold" $
         withRun $ \_ reader -> do

@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE RankNTypes #-}
 
 {- |
@@ -23,8 +24,10 @@ module Lockness.Ledgers.Archive.Fetch
     , FetchTimings (..)
     , FetchRefusal (..)
     , fetchTransaction
+    , fetchTransactionWith
     ) where
 
+import Cardano.Node.Client.Types (Block)
 import Control.Exception (evaluate)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -140,52 +143,72 @@ data FetchedTx = FetchedTx
     }
     deriving stock (Show)
 
--- | Fetch a transaction by its identifier.
+{- | Fetch a transaction by its identifier. The three stage timings each
+end after the work of the stage has been done: what the block yields
+(the identifier, the bytes, the validity of the transaction at its
+position) is evaluated before the last stamp, never after it.
+-}
 fetchTransaction
     :: ArchiveReader
     -> NodeConnection
     -> TxId
     -> IO (Either FetchRefusal FetchedTx)
-fetchTransaction reader node txId = do
-    t0 <- getMonotonicTime
+fetchTransaction = fetchTransactionWith getMonotonicTime extractBlockFacts
+
+{- | 'fetchTransaction' with the clock and the reading of a block given,
+so that where each stage ends can be tested.
+-}
+fetchTransactionWith
+    :: IO Double
+    -> (Block -> BlockFacts)
+    -> ArchiveReader
+    -> NodeConnection
+    -> TxId
+    -> IO (Either FetchRefusal FetchedTx)
+fetchTransactionWith clock extract reader node txId = do
+    t0 <- clock
     location <- readTxLocation reader txId
     case location of
         Nothing -> pure (Left (UnknownTransaction txId))
         Just loc -> do
             row <- readBlockRow reader (tlSlot loc)
-            t1 <- getMonotonicTime
+            t1 <- clock
             case row of
                 Nothing -> pure (Left (IndexInconsistent txId))
                 Just r -> do
                     let expected = BlockPoint (tlSlot loc) (tlBlockHash loc)
                     served <- readBlockAfter node (brPredecessor r)
-                    t2 <- getMonotonicTime
+                    t2 <- clock
                     case served of
                         Left refusal -> pure (Left (BlockNotServed expected refusal))
                         Right block -> do
-                            let facts = extractBlockFacts block
-                                got = bfPoint facts
-                            _ <- evaluate (length (bfTxs facts))
-                            t3 <- getMonotonicTime
-                            pure $
-                                if got /= expected
-                                    then Left (WrongBlock expected got)
-                                    else case drop (fromIntegral (tlPosition loc)) (bfTxs facts) of
-                                        tx : _
-                                            | tfId tx == txId && tfValid tx /= tlValid loc ->
-                                                Left (ValidityDiffers txId)
-                                            | tfId tx == txId ->
-                                                Right
-                                                    FetchedTx
-                                                        { ftxId = txId
-                                                        , ftxBytes = tfBytes tx
-                                                        , ftxValid = tfValid tx
-                                                        , ftxLocation = loc
-                                                        , ftxFact = tx
-                                                        , ftxTimings =
-                                                            FetchTimings
-                                                                (t1 - t0)
-                                                                (t2 - t1)
-                                                                (t3 - t2)
-                                                        }
-                                        _ -> Left (NotInBlock txId)
+                            let facts = extract block
+                                outcome = select loc expected facts
+                            _ <- evaluate (weight outcome)
+                            t3 <- clock
+                            pure
+                                (withTimings (FetchTimings (t1 - t0) (t2 - t1) (t3 - t2)) <$> outcome)
+  where
+    select loc expected facts
+        | got /= expected = Left (WrongBlock expected got)
+        | otherwise = case drop (fromIntegral (tlPosition loc)) (bfTxs facts) of
+            tx : _
+                | tfId tx == txId && tfValid tx /= tlValid loc ->
+                    Left (ValidityDiffers txId)
+                | tfId tx == txId ->
+                    Right
+                        (FetchedTx txId (tfBytes tx) (tfValid tx) loc tx)
+            _ -> Left (NotInBlock txId)
+      where
+        got = bfPoint facts
+    withTimings timings make = make timings
+    -- a number that cannot be had without the identifier, the bytes and the
+    -- validity of the transaction, or the reason it was refused
+    weight = \case
+        Left refusal -> length (show refusal)
+        Right make ->
+            let tx = make (FetchTimings 0 0 0)
+             in BS.length (unTxId (ftxId tx))
+                    + BS.length (ftxBytes tx)
+                    + BS.length (unTxId (tfId (ftxFact tx)))
+                    + fromEnum (ftxValid tx)
