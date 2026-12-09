@@ -1419,6 +1419,29 @@ let
         echo "ok   a completed scan publishes its sizes and the pending initial-scan cell"
         refuses archive-sizes-failed-scanner env FAKE_MODE=fail bash scripts/archive-sizes.sh preprod
         refuses archive-sizes-invalid-network bash scripts/archive-sizes.sh ../preprod
+        # a database that was copied before it was opened: the size on disk is the original's, read before the copy
+        reading=$w/root/preprod/archive/original-reading.txt
+        printf 'utc=2026-12-09T07:46:36Z\nsource=/srv/prod-hot/lockness-sizing/preprod/archive-final/db\ndu_sb=7777777\nfiles=2\nlisting (bytes, name)\n5 000001.sst\n6 LOG\n' >"$reading"
+        bash scripts/archive-sizes.sh preprod
+        for part in archive-index archive-copy lineage-indexes; do
+          jq -e --arg sha "$(sha256sum "$reading" | cut -d' ' -f1)" '
+            .directory_bytes == 7777777 and .copy_of == "/srv/prod-hot/lockness-sizing/preprod/archive-final/db"
+            and (.raw | map(.file)) == ["archive-sizes.txt", "archive-db-original-reading.txt"]
+            and .raw[1].sha256 == $sha' "$w/results/preprod/$part-tip.json" >/dev/null
+        done
+        cmp "$reading" "$w/results/preprod/archive-db-original-reading.txt"
+        jq -e '.db_bytes == 986' "$w/results/preprod/archive-index-tip.json" >/dev/null
+        echo "ok   archive-sizes takes the size on disk from the reading of the original, names the original, and keeps the bytes of the columns"
+        printf 'utc=2026-12-09T07:46:36Z\nsource=/srv/x/db\ndu_sb=seven\nfiles=0\n' >"$reading"
+        refuses archive-sizes-reading-without-a-size env FAKE_MODE=ok bash scripts/archive-sizes.sh preprod
+        printf 'utc=2026-12-09T07:46:36Z\ndu_sb=7777777\nfiles=0\n' >"$reading"
+        refuses archive-sizes-reading-without-a-source env FAKE_MODE=ok bash scripts/archive-sizes.sh preprod
+        : >"$reading"
+        refuses archive-sizes-empty-reading env FAKE_MODE=ok bash scripts/archive-sizes.sh preprod
+        rm "$reading"
+        bash scripts/archive-sizes.sh preprod
+        jq -e '.directory_bytes == 1000000 and (has("copy_of") | not) and (.raw | map(.file)) == ["archive-sizes.txt"]' "$w/results/preprod/archive-index-tip.json" >/dev/null
+        echo "ok   archive-sizes refuses a reading it cannot use and, without one, keeps the size the scanner reports"
 
         bash scripts/archive-fetch-sample.sh preprod 5
         jq -e '.answered == 4 and .refused == 1 and .transaction_bytes.p50 == 200 and .transaction_bytes.max == 400 and .latency_ms.index.p50 == 1 and .latency_ms.total.max == 40 and .chain_point.slot == 5000' "$w/results/preprod/archive-index-requests.json" >/dev/null
