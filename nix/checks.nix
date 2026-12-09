@@ -1543,6 +1543,9 @@ let
         PATH="$shim:$PATH" APPEND_TO="$m/archive/block-stats.tsv" APPEND_LINE=$(printf '3100\t%s\t1\t300\t30000\t200' "$hash_e") bash scripts/address-sync-estimate.sh mainnet
         jq -e --arg sha "$sha_stats" '.estimate_total_s == 350 and (.inputs[] | select(.file == "block-stats.tsv") | .sha256 == $sha)' "$r" >/dev/null
         [ "$(sha256sum "$m/archive/block-stats.tsv" | cut -d' ' -f1)" != "$sha_stats" ]
+        kept=$(jq -r '.inputs[] | select(.file == "block-stats.tsv") | .snapshot' "$r")
+        [ -s "$kept" ] && [ "$(sha256sum "$kept" | cut -d' ' -f1)" = "$sha_stats" ]
+        jq -e '(.formula | contains("remaining_changes / rate_changes_per_s")) and (.estimates.estimate_total_s | contains("divided by the measured rate"))' "$r" >/dev/null
         cp "$w/stats.keep" "$m/archive/block-stats.tsv"
         PATH="$shim:$PATH" APPEND_TO="$m/samples.tsv" APPEND_LINE=$(printf '2026-12-09T00:06:00Z\t360\t1\t1\t1\t-\t-\t1\t1\t{"processedSlot":2500,"ready":false,"tipSlot":3000}\t%s@2500' "$hash_e") bash scripts/address-sync-estimate.sh mainnet
         jq -e --arg h "$hash_e" --arg sha "$sha_samples" '.chain_point == {slot: 2000, block_hash: $h} and .estimate_total_s == 350 and (.raw[0].sha256 == $sha)' "$r" >/dev/null
@@ -1553,6 +1556,11 @@ let
         grep -qF "$hash_c" "$w/err" && grep -qF "$hash_e" "$w/err"
         cp "$w/stats.keep" "$m/archive/block-stats.tsv"
         echo "ok   address-sync-estimate refuses a sample and statistics that name one slot with different block hashes, naming both"
+        sed -i "s/^1000\t$hash_d/1000\t$hash_c/" "$m/archive/block-stats.tsv"
+        if bash scripts/address-sync-estimate.sh mainnet 2>"$w/err"; then echo "FAIL address-sync-estimate accepted a mismatch at a slot that is not the last" >&2; exit 1; fi
+        grep -qF "slot 1000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
+        cp "$w/stats.keep" "$m/archive/block-stats.tsv"
+        echo "ok   address-sync-estimate checks every slot that both sources name, not only the last"
         cp "$m/archive/block-stats.tsv" "$w/stats.keep"
         head -n 24 "$w/stats.keep" >"$m/archive/block-stats.tsv"
         refuses address-sync-estimate-statistics-short-of-the-tip bash scripts/address-sync-estimate.sh mainnet

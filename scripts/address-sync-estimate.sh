@@ -14,7 +14,9 @@
 # of the era. Writes <results>/<network>/address-tree-estimate.json with status estimate and its derivation.
 #
 # Both files are appended to by other processes: each is copied once and everything, the hash included, is
-# computed from the copy. A sample and a block statistic naming the same slot must name the same block hash.
+# computed from the copy; the copy of the block statistics is kept, under RETAIN_DIR (default
+# <TMPDIR>/lockness-snapshots/<network>, never under the sizing root), named by its sha256 in the result. Every
+# slot that a sample and the block statistics both name must name the same block hash.
 #
 # Nothing is published when the block statistics end before the tip slot, when an era with changes still to
 # come has no measured rate, or when the samples or the era history are missing.
@@ -47,7 +49,7 @@ rows=$(jq -Rs '
   | map({elapsed_s: (.[1] | n), ready: (try (.[9] | fromjson) catch null), point: (.[10] // "-")})
   | map(select((.ready.processedSlot | type) == "number" and (.elapsed_s | type) == "number"))
   | map({elapsed_s, slot: .ready.processedSlot, tip: .ready.tipSlot,
-         point: (.point | capture("^(?<block_hash>[0-9a-f]{64})@(?<slot>[0-9]+)$")? | .slot |= tonumber)})' "$samples")
+         point: ((.point | capture("^(?<block_hash>[0-9a-f]{64})@(?<slot>[0-9]+)$")? | .slot |= tonumber) // null)})' "$samples")
 [[ $(jq length <<<"$rows") -ge 2 ]] || die "$samples holds fewer than two samples with a processed slot"
 last=$(jq -c 'last' <<<"$rows")
 jq -e '.point | type == "object" and .slot == ($last.slot)' --argjson last "$last" <<<"$last" >/dev/null ||
@@ -57,14 +59,16 @@ tip=$(jq -e '.tip | numbers' <<<"$last") || die "the last sample carries no tip 
 elapsed=$(jq '.elapsed_s' <<<"$last")
 
 eras_arg=$(jq -r '.eras | sort_by(.start_slot) | map("\(.name):\(.start_slot)") | join(",")' "$eras")
+named_arg=$(jq -r 'map(select(.point != null) | "\(.point.slot):\(.point.block_hash)") | unique | join(",")' <<<"$rows")
 pairs_arg=$(jq -r '[range(1; length) as $i | {lo: .[$i - 1].slot, hi: .[$i].slot}] | map("\(.lo):\(.hi)") | join(",")' <<<"$rows")
 
 # per pair of samples the changes of the blocks in (lo, hi]; per era the changes in (processed, tip]; the last slot read
-totals=$(awk -F'\t' -v eras="$eras_arg" -v pairs="$pairs_arg" -v processed="$processed" -v tip="$tip" '
+totals=$(awk -F'\t' -v eras="$eras_arg" -v pairs="$pairs_arg" -v processed="$processed" -v tip="$tip" -v named="$named_arg" '
   function era_of(s,   i, r) { r = 1; for (i = 1; i <= ne; i++) if (s >= start[i]) r = i; return r }
   BEGIN {
     ne = split(eras, e, ","); for (i = 1; i <= ne; i++) { split(e[i], f, ":"); name[i] = f[1]; start[i] = f[2] + 0 }
     np = split(pairs, p, ","); for (i = 1; i <= np; i++) { split(p[i], f, ":"); lo[i] = f[1] + 0; hi[i] = f[2] + 0; chg[i] = 0 }
+    nn = split(named, nm, ","); for (i = 1; i <= nn; i++) { split(nm[i], f, ":"); want[f[1] + 0] = f[2] }
     k = 1; previous = -1
   }
   {
@@ -75,18 +79,23 @@ totals=$(awk -F'\t' -v eras="$eras_arg" -v pairs="$pairs_arg" -v processed="$pro
     if (k <= np && s > lo[k]) chg[k] += c
     if (s > processed && s <= tip) rem[era_of(s)] += c
     if (s == processed) atprocessed = $2
+    if ((s in want) && want[s] != $2) wrong = wrong s ":" want[s] ":" $2 " "
   }
   END {
     for (i = 1; i <= np; i++) print "P\t" i "\t" chg[i]
     for (i = 1; i <= ne; i++) print "R\t" name[i] "\t" rem[i] + 0
     print "M\t" previous
     print "H\t" atprocessed
+    print "X\t" wrong
   }' "$stats") || die "$stats is not in increasing slot order"
 statistics_hash=$(awk -F'\t' '$1 == "H" { print $2 }' <<<"$totals")
 [[ -n $statistics_hash ]] || die "the block statistics hold no block at the processed slot $processed"
-sample_hash=$(jq -r '.point.block_hash' <<<"$last")
-[[ $sample_hash == "$statistics_hash" ]] ||
-  die "slot $processed is named by two sources with different block hashes: the sample $sample_hash, the block statistics $statistics_hash"
+mismatch=$(awk -F'\t' '$1 == "X" { print $2 }' <<<"$totals")
+if [[ -n $mismatch ]]; then
+  IFS=: read -r bad_slot sample_hash statistics_hash _ <<<"$mismatch"
+  statistics_hash=${statistics_hash%% *}
+  die "slot $bad_slot is named by two sources with different block hashes: the sample $sample_hash, the block statistics $statistics_hash"
+fi
 last_stat_slot=$(awk -F'\t' '$1 == "M" { print $2 }' <<<"$totals")
 (( last_stat_slot >= tip )) || die "the block statistics end at slot $last_stat_slot, before the tip slot $tip: no complete estimate"
 
@@ -116,9 +125,18 @@ result=$(jq -n \
 
 derivation="The rate of an era is the changes (outputs created plus outputs spent, from the block statistics of the archive scan) of the blocks between two consecutive samples of the sync, over the time between them, summed over the samples inside the era; a pair of samples that crosses an era boundary is left out. The time still to come is, for each era, the changes of the blocks after slot $processed up to the tip slot $tip of the last sample divided by the rate of that era. The total is the time already elapsed plus the time still to come."
 stats_sha=$(sha256sum "$stats" | cut -d' ' -f1)
+snapshots=${RETAIN_DIR:-${TMPDIR:-/tmp}/lockness-snapshots}/$network
+if [[ ${LOCKNESS_FIXTURES:-} != 1 ]]; then
+  case $(realpath -m -- "$snapshots") in
+    /srv/prod-hot | /srv/prod-hot/*) die "RETAIN_DIR $snapshots is under the production volume" ;;
+  esac
+fi
+mkdir -p "$snapshots"
+snapshot=$snapshots/block-stats-$stats_sha.tsv
+cp "$stats" "$snapshot"
 jq -S -n --arg network "$network" --arg hardware "$hardware" --arg derivation "$derivation" --argjson r "$result" --argjson last "$last" \
   --argjson elapsed "$elapsed" --argjson processed "$processed" --argjson tip "$tip" \
-  --arg stats "$stats_source" --arg stats_sha "$stats_sha" --argjson stats_bytes "$(stat -c %s "$stats")" \
+  --arg stats "$stats_source" --arg snapshot "$snapshot" --arg stats_sha "$stats_sha" --argjson stats_bytes "$(stat -c %s "$stats")" \
   --arg raw_sha "$(sha256sum "$stage/address-tree-estimate-samples.tsv" | cut -d' ' -f1)" \
   --arg eras_sha "$(sha256sum "$eras" | cut -d' ' -f1)" --arg eras_source "$(jq -r '.source' "$eras")" '
   {recipe: "address-sync-estimate \($network)", network: $network, part: "address-tree", status: "estimate",
@@ -126,8 +144,9 @@ jq -S -n --arg network "$network" --arg hardware "$hardware" --arg derivation "$
    elapsed_s: $elapsed, remaining_s: $r.remaining_s, estimate_total_s: (($elapsed + $r.remaining_s) * 10000 | round) / 10000,
    processed_slot: $processed, tip_slot: $tip, excluded_intervals: $r.excluded, eras: $r.by_era,
    sources: {samples: "address-tree-estimate-samples.tsv", block_statistics: $stats, era_history: "inputs/eras.json (\($eras_source))"},
-   inputs: [{file: "block-stats.tsv", path: $stats, sha256: $stats_sha, bytes: $stats_bytes}, {file: "inputs/eras.json", sha256: $eras_sha}],
+   inputs: [{file: "block-stats.tsv", path: $stats, snapshot: $snapshot, sha256: $stats_sha, bytes: $stats_bytes}, {file: "inputs/eras.json", sha256: $eras_sha}],
    derivation: $derivation,
-   estimates: {estimate_total_s: "rate of each era from the samples times the changes still to come in it"},
+   formula: "estimate_total_s = elapsed_s + the sum over eras of remaining_changes / rate_changes_per_s",
+   estimates: {estimate_total_s: "elapsed time plus, for each era, the changes still to come divided by the measured rate of that era"},
    raw: [{file: "address-tree-estimate-samples.tsv", sha256: $raw_sha}]}' >"$stage/address-tree-estimate.json"
 publish "$network" "$stage" address-tree-estimate-samples.tsv address-tree-estimate.json
