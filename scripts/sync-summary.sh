@@ -73,6 +73,90 @@ raw_list() {
   done | jq -s .
 }
 
+
+# A sync that was stopped and started again over the same database has no total: the phases are
+# published as measured, each with the lines of the log that delimit it, and the point of the first
+# sample that read ready. The service is not read.
+if [[ -s $base/samples-restart.tsv ]]; then
+  [[ -s $base/sync.log ]] || die "restart samples without $base/sync.log"
+  stopped=$(sed -n 's/^stopped_utc=\([^ ]*\).*/\1/p' "$run_env" | head -n 1)
+  stop_end=$(sed -n 's/^end_utc=//p' "$run_env" | head -n 1)
+  restarted=$(sed -n 's/^restart_utc=//p' "$run_env" | head -n 1)
+  [[ -n $stopped && -n $stop_end && -n $restarted ]] ||
+    die "$base/run.env records no stop, end and restart: restart samples without a recorded restart"
+  cp "$base/samples-restart.tsv" "$stage/address-tree-samples-restart.tsv"
+  # the lines of the log where the phase changes, verbatim
+  awk '/phase=/ { p = $0; sub(/.*phase=/, "", p); if (p != last) { print; last = p } }' "$base/sync.log" >"$stage/address-tree-phases.log"
+  [[ -s $stage/address-tree-phases.log ]] || die "$base/sync.log records no phase"
+  # <utc>\t<phase> of each change, the time cut to the second
+  changes=$(sed -n 's/^\[\([0-9-]*\) \([0-9:]*\)[0-9.]*\].*phase=\(.*\)$/\1T\2Z\t\3/p' "$stage/address-tree-phases.log")
+  phase_end() {  # <start>: the first change to Following after <start>
+    awk -F'\t' -v s="$1" '$1 >= s && $2 == "Following" { print $1; exit }' <<<"$changes"
+  }
+  phase_start() {  # <not before>: the first change to Restoring at or after it
+    awk -F'\t' -v s="$1" '$1 >= s && $2 == "Restoring" { print $1; exit }' <<<"$changes"
+  }
+  restore_start=$(phase_start "$start_utc")
+  restore_end=$(phase_end "${restore_start:-x}")
+  replay_start=$(phase_start "$restarted")
+  replay_end=$(phase_end "${replay_start:-x}")
+  [[ -n $restore_start && -n $restore_end ]] || die "$base/sync.log has no restore phase before the stop"
+  [[ -n $replay_start && -n $replay_end ]] || die "$base/sync.log has no replay phase after the restart: nothing evidences it"
+  rrows=$(jq -Rs '
+    def n: try tonumber catch null;
+    split("\n")[1:] | map(select(length > 0) | split("\t")) | map({
+      utc: .[0], elapsed_s: (.[1] | n), db_bytes: (.[4] | n),
+      ready: (try (.[6] | fromjson) catch null), last_block_point: (.[7] // "-")})' "$stage/address-tree-samples-restart.tsv")
+  ready_row=$(jq -c 'map(select(.ready.ready == true)) | first // empty' <<<"$rrows")
+  [[ -n $ready_row ]] || die "no sample after the restart reads ready"
+  slot=$(jq -e '.ready.processedSlot | numbers' <<<"$ready_row") || die "the first ready sample carries no processed slot"
+  point=$(jq -ce --argjson s "$slot" '
+    .last_block_point | capture("^(?<block_hash>[0-9a-f]{64})@(?<slot>[0-9]+)$") | .slot |= tonumber | select(.slot == $s)' \
+    <<<"$ready_row" 2>/dev/null || true)
+  point_source=sample
+  raw_files=(address-tree-run.env address-tree-samples.tsv address-tree-samples-restart.tsv address-tree-phases.log)
+  if [[ -z $point ]]; then
+    point_source=retained-listing
+    for listing in "$base"/merkle-roots-*.json; do
+      [[ -s $listing ]] || continue
+      point=$(jq -ce --argjson s "$slot" 'map(select(.slotNo == $s)) | first | {slot: .slotNo, block_hash: .blockHash} | select(.block_hash != null)' "$listing" 2>/dev/null || true)
+      if [[ -n $point ]]; then
+        cp "$listing" "$stage/address-tree-merkle-roots.json"
+        raw_files+=(address-tree-merkle-roots.json)
+        break
+      fi
+    done
+  fi
+  [[ -n $point ]] || die "the first ready sample (slot $slot) records no block hash for that slot and no retained listing holds it"
+  ready_utc=$(jq -r '.utc' <<<"$ready_row")
+  secs() { date -u -d "$1" +%s; }
+  phase() {  # <name> <start> <end> [extra json]
+    local extra=${4:-}
+    [[ -n $extra ]] || extra='{}'
+    jq -n --arg name "$1" --arg s "$2" --arg e "$3" --argjson d "$(($(secs "$3") - $(secs "$2")))" --argjson extra "$extra" \
+      '{name: $name, start_utc: $s, end_utc: $e, duration_s: $d} + $extra'
+  }
+  phases=$(jq -s . < <(
+    phase restore "$restore_start" "$restore_end"
+    phase stop "$stopped" "$stop_end"
+    phase restart "$restarted" "$replay_start"
+    phase replay "$replay_start" "$replay_end"
+    phase first-ready "$restarted" "$ready_utc" "$(jq -n --argjson p "$point" --argjson s "$slot" '{processed_slot: $s, chain_point: $p}')"))
+  raw_json=$(raw_list)
+  result=$(jq -n \
+    --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" --arg source "$point_source" --argjson raw "$raw_json" \
+    --argjson point "$point" --argjson service "$service" --argjson phases "$phases" --argjson r "$ready_row" '
+    {recipe: "sync-summary \($network)", network: $network, part: "address-tree", status: "measured",
+     chain_point: $point, chain_point_source: $source, raw: $raw, hardware: $hardware, service: $service, started_utc: $start,
+     pending_reason: "sync interrupted; phases measured", phases: $phases, ready_utc: $r.utc, ready_processed_slot: $r.ready.processedSlot}
+    + (if ($r.db_bytes | type) == "number" then {db_bytes: $r.db_bytes} else {} end)')
+  jq -S . <<<"$result" >"$stage/address-tree-sync.json"
+  publish "$network" "$stage" "${raw_files[@]}" address-tree-sync.json
+  rm -f "$results/$network/address-tree-block-listing.raw"
+  [[ $point_source == retained-listing ]] || rm -f "$results/$network/address-tree-merkle-roots.json"
+  exit 0
+fi
+
 ready_index=$(jq 'map(.ready.ready == true) | index(true)' <<<"$rows")
 raw_files=(address-tree-run.env address-tree-samples.tsv)
 listing_used=0
