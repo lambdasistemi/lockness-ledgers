@@ -1466,6 +1466,31 @@ let
         mv "$w/samples-restart.moved" "$b/samples-restart.tsv"
         cp "$w/samples.first" "$b/samples.tsv"
 
+        # a file another process appends to is read once: copied, hashed and computed from the copy; an append after the copy changes nothing
+        shim=$w/shim
+        mkdir -p "$shim"
+        cat >"$shim/cp" <<SHIM
+        #!$(command -v bash)
+        $(command -v cp) "\$@" || exit
+        prev=
+        for a in "\$@"; do src=\$prev; prev=\$a; done
+        if [ -n "\$APPEND_TO" ] && [ "\$src" = "\$APPEND_TO" ]; then printf '%s\n' "\$APPEND_LINE" >>"\$APPEND_TO"; fi
+        SHIM
+        chmod +x "$shim/cp"
+        sha_restart=$(sha256sum "$b/samples-restart.tsv" | cut -d' ' -f1)
+        PATH="$shim:$PATH" APPEND_TO="$b/samples-restart.tsv" APPEND_LINE=$(printf '2026-12-09T01:33:35Z\t260\t1\t1\t1\t1\t{"processedSlot":200,"ready":true}\t%s@200' "$hash_e") bash scripts/sync-summary.sh preprod
+        r=$w/results/preprod/address-tree-sync.json
+        jq -e --arg h "$hash_d" --arg sha "$sha_restart" '.chain_point == {slot: 100, block_hash: $h} and (.raw[] | select(.file == "address-tree-samples-restart.tsv") | .sha256 == $sha)' "$r" >/dev/null
+        [ "$(sha256sum "$b/samples-restart.tsv" | cut -d' ' -f1)" != "$sha_restart" ]
+        [ "$(sha256sum "$w/results/preprod/address-tree-samples-restart.tsv" | cut -d' ' -f1)" = "$sha_restart" ]
+        echo "ok   sync-summary reads the restart samples once: a line appended after the copy changes neither the result nor its hash"
+        jq -n --arg e "$hash_e" '[{blockHash: $e, merkleRoot: $e, slotNo: 100}]' >"$b/merkle-roots-20261209T013927Z.json"
+        if bash scripts/sync-summary.sh preprod 2>"$w/err"; then echo "FAIL sync-summary took one of two different hashes of a slot" >&2; exit 1; fi
+        grep -qF "$hash_d" "$w/err" && grep -qF "$hash_e" "$w/err"
+        rm -f "$b/merkle-roots-20261209T013927Z.json"
+        echo "ok   sync-summary refuses two sources that name one slot with different block hashes, naming both"
+
+
         # address-sync-estimate: the throughput of each era applied to the changes still to come in that era
         m=$w/root/mainnet
         mkdir -p "$m/archive"
@@ -1490,6 +1515,25 @@ let
           and (.eras | map(select(.name == "shelley")) | .[0] | .rate_changes_per_s == 50 and .remaining_changes == 5000)
           and .excluded_intervals == 1' "$r" >/dev/null
         echo "ok   address-sync-estimate uses the rate of each era, and leaves out an interval that crosses an era boundary"
+        cp "$m/archive/block-stats.tsv" "$w/stats.keep"
+
+        # the same rule for the estimate: its inputs are read once, and a sample and the statistics must agree on the block of a slot
+        sha_stats=$(sha256sum "$m/archive/block-stats.tsv" | cut -d' ' -f1)
+        sha_samples=$(sha256sum "$m/samples.tsv" | cut -d' ' -f1)
+        cp "$m/samples.tsv" "$w/samples.keep2"
+        PATH="$shim:$PATH" APPEND_TO="$m/archive/block-stats.tsv" APPEND_LINE=$(printf '3100\t%s\t1\t300\t30000\t200' "$hash_e") bash scripts/address-sync-estimate.sh mainnet
+        jq -e --arg sha "$sha_stats" '.estimate_total_s == 350 and (.inputs[] | select(.file == "block-stats.tsv") | .sha256 == $sha)' "$r" >/dev/null
+        [ "$(sha256sum "$m/archive/block-stats.tsv" | cut -d' ' -f1)" != "$sha_stats" ]
+        cp "$w/stats.keep" "$m/archive/block-stats.tsv"
+        PATH="$shim:$PATH" APPEND_TO="$m/samples.tsv" APPEND_LINE=$(printf '2026-12-09T00:06:00Z\t360\t1\t1\t1\t-\t-\t1\t1\t{"processedSlot":2500,"ready":false,"tipSlot":3000}\t%s@2500' "$hash_e") bash scripts/address-sync-estimate.sh mainnet
+        jq -e --arg h "$hash_e" --arg sha "$sha_samples" '.chain_point == {slot: 2000, block_hash: $h} and .estimate_total_s == 350 and (.raw[0].sha256 == $sha)' "$r" >/dev/null
+        cp "$w/samples.keep2" "$m/samples.tsv"
+        echo "ok   address-sync-estimate reads its two inputs once: an append after the copy changes neither the estimate nor the recorded hashes"
+        sed -i "s/^2000\t$hash_e/2000\t$hash_c/" "$m/archive/block-stats.tsv"
+        if bash scripts/address-sync-estimate.sh mainnet 2>"$w/err"; then echo "FAIL address-sync-estimate took one of two different hashes of a slot" >&2; exit 1; fi
+        grep -qF "$hash_c" "$w/err" && grep -qF "$hash_e" "$w/err"
+        cp "$w/stats.keep" "$m/archive/block-stats.tsv"
+        echo "ok   address-sync-estimate refuses a sample and statistics that name one slot with different block hashes, naming both"
         cp "$m/archive/block-stats.tsv" "$w/stats.keep"
         head -n 24 "$w/stats.keep" >"$m/archive/block-stats.tsv"
         refuses address-sync-estimate-statistics-short-of-the-tip bash scripts/address-sync-estimate.sh mainnet

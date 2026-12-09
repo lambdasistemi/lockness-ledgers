@@ -79,10 +79,19 @@ raw_list() {
 # phases are published as measured, each bounded by observations of one process: a phase of the first process
 # ends at a log line before the recorded stop, or it is `not completed before the stop`; a phase of the restarted
 # process starts and ends at lines after the restart. The service is not read.
+# The log is read once, by one pass: the lines where the phase changes are kept verbatim and the starts of the
+# service are counted; nothing else of the log is used, and it is not read again.
+starts=0
+if [[ -s $base/sync.log ]]; then
+  starts=$(awk -v out="$stage/address-tree-phases.log" '
+    /Starting up Cardano UTxO CSMT client/ { n++ }
+    /phase=/ { p = $0; sub(/.*phase=/, "", p); if (p != last) { print > out; last = p } }
+    END { print n + 0 }' "$base/sync.log")
+fi
 restart_evidence=0
 grep -qE '^(stopped_utc|restart_utc|restart_pid)=' "$run_env" && restart_evidence=1
 [[ -s $base/samples-restart.tsv ]] && restart_evidence=1
-[[ -s $base/sync.log && $(grep -c 'Starting up Cardano UTxO CSMT client' "$base/sync.log") -gt 1 ]] && restart_evidence=1
+(( starts > 1 )) && restart_evidence=1
 if [[ $restart_evidence == 1 ]]; then
   [[ -s $base/sync.log ]] || die "a restart is recorded and $base/sync.log is missing"
   stopped=$(sed -n 's/^stopped_utc=\([^ ]*\).*/\1/p' "$run_env" | head -n 1)
@@ -91,8 +100,6 @@ if [[ $restart_evidence == 1 ]]; then
   [[ -n $stopped && -n $stop_end && -n $restarted ]] ||
     die "$base/run.env records no stop, end and restart although a restart is evidenced"
   raw_files=(address-tree-run.env address-tree-samples.tsv)
-  # the lines of the log where the phase changes, verbatim
-  awk '/phase=/ { p = $0; sub(/.*phase=/, "", p); if (p != last) { print; last = p } }' "$base/sync.log" >"$stage/address-tree-phases.log"
   [[ -s $stage/address-tree-phases.log ]] || die "$base/sync.log records no phase"
   raw_files+=(address-tree-phases.log)
   # <utc>\t<phase> of each change, the time cut to the second
@@ -146,18 +153,24 @@ if [[ $restart_evidence == 1 ]]; then
     .last_block_point | capture("^(?<block_hash>[0-9a-f]{64})@(?<slot>[0-9]+)$") | .slot |= tonumber | select(.slot == $s)' \
     <<<"$point_row" 2>/dev/null || true)
   point_source=sample
-  if [[ -z $point ]]; then
-    point_source=retained-listing
-    for listing in "$base"/merkle-roots-*.json; do
-      [[ -s $listing ]] || continue
-      point=$(jq -ce --argjson s "$slot" 'map(select(.slotNo == $s)) | first | {slot: .slotNo, block_hash: .blockHash} | select(.block_hash != null)' "$listing" 2>/dev/null || true)
-      if [[ -n $point ]]; then
-        cp "$listing" "$stage/address-tree-merkle-roots.json"
-        raw_files+=(address-tree-merkle-roots.json)
-        break
-      fi
-    done
+  # the retained listing, copied once; when it names the slot it must name the block of the sample
+  listed=
+  for listing in "$base"/merkle-roots-*.json; do
+    [[ -s $listing ]] || continue
+    cp "$listing" "$stage/address-tree-merkle-roots.json"
+    listed=$(jq -ce --argjson s "$slot" 'map(select(.slotNo == $s)) | first | {slot: .slotNo, block_hash: .blockHash} | select(.block_hash != null)' \
+      "$stage/address-tree-merkle-roots.json" 2>/dev/null || true)
+    [[ -n $listed ]] && break
+    rm -f "$stage/address-tree-merkle-roots.json"
+  done
+  if [[ -n $point && -n $listed && $(jq -r .block_hash <<<"$point") != "$(jq -r .block_hash <<<"$listed")" ]]; then
+    die "slot $slot is named by two sources with different block hashes: the sample $(jq -r .block_hash <<<"$point"), the retained listing $(jq -r .block_hash <<<"$listed")"
   fi
+  if [[ -z $point && -n $listed ]]; then
+    point=$listed
+    point_source=retained-listing
+  fi
+  [[ ! -s $stage/address-tree-merkle-roots.json ]] || raw_files+=(address-tree-merkle-roots.json)
   [[ -n $point ]] || die "the sample at slot $slot records no block hash for that slot and no retained listing holds it"
   if [[ -s $base/samples-restart.tsv ]]; then
     ready_utc=$(jq -r '.utc' <<<"$ready_row")
@@ -178,7 +191,7 @@ if [[ $restart_evidence == 1 ]]; then
   jq -S . <<<"$result" >"$stage/address-tree-sync.json"
   publish "$network" "$stage" "${raw_files[@]}" address-tree-sync.json
   rm -f "$results/$network/address-tree-block-listing.raw"
-  [[ $point_source == retained-listing ]] || rm -f "$results/$network/address-tree-merkle-roots.json"
+  [[ -s $stage/address-tree-merkle-roots.json ]] || rm -f "$results/$network/address-tree-merkle-roots.json"
   exit 0
 fi
 

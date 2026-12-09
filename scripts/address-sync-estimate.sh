@@ -13,6 +13,9 @@
 # changes of the blocks after the last processed slot up to the tip slot of the last sample divided by the rate
 # of the era. Writes <results>/<network>/address-tree-estimate.json with status estimate and its derivation.
 #
+# Both files are appended to by other processes: each is copied once and everything, the hash included, is
+# computed from the copy. A sample and a block statistic naming the same slot must name the same block hash.
+#
 # Nothing is published when the block statistics end before the tip slot, when an era with changes still to
 # come has no measured rate, or when the samples or the era history are missing.
 set -euo pipefail
@@ -21,11 +24,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 network=${1:-}
 check_network "$network"
-samples=$root/$network/samples.tsv
-stats=$(archive_dir "$network")/block-stats.tsv
+samples_source=$root/$network/samples.tsv
+stats_source=$(archive_dir "$network")/block-stats.tsv
 eras=$results/$network/inputs/eras.json
-[[ -s $samples ]] || die "no samples at $samples"
-[[ -s $stats ]] || die "no block statistics at $stats"
+[[ -s $samples_source ]] || die "no samples at $samples_source"
+[[ -s $stats_source ]] || die "no block statistics at $stats_source"
 [[ -s $eras ]] || die "no era history at $eras"
 hardware=$(hardware_id)
 jq -e '.eras | type == "array" and length > 0 and all(.[]; (.name | type == "string") and (.start_slot | type == "number"))' "$eras" >/dev/null ||
@@ -33,7 +36,10 @@ jq -e '.eras | type == "array" and length > 0 and all(.[]; (.name | type == "str
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp "$samples" "$stage/address-tree-estimate-samples.tsv"
+cp "$samples_source" "$stage/address-tree-estimate-samples.tsv"
+cp "$stats_source" "$stage/block-stats.tsv"
+samples=$stage/address-tree-estimate-samples.tsv
+stats=$stage/block-stats.tsv
 
 rows=$(jq -Rs '
   def n: try tonumber catch null;
@@ -68,12 +74,19 @@ totals=$(awk -F'\t' -v eras="$eras_arg" -v pairs="$pairs_arg" -v processed="$pro
     while (k <= np && s > hi[k]) k++
     if (k <= np && s > lo[k]) chg[k] += c
     if (s > processed && s <= tip) rem[era_of(s)] += c
+    if (s == processed) atprocessed = $2
   }
   END {
     for (i = 1; i <= np; i++) print "P\t" i "\t" chg[i]
     for (i = 1; i <= ne; i++) print "R\t" name[i] "\t" rem[i] + 0
     print "M\t" previous
+    print "H\t" atprocessed
   }' "$stats") || die "$stats is not in increasing slot order"
+statistics_hash=$(awk -F'\t' '$1 == "H" { print $2 }' <<<"$totals")
+[[ -n $statistics_hash ]] || die "the block statistics hold no block at the processed slot $processed"
+sample_hash=$(jq -r '.point.block_hash' <<<"$last")
+[[ $sample_hash == "$statistics_hash" ]] ||
+  die "slot $processed is named by two sources with different block hashes: the sample $sample_hash, the block statistics $statistics_hash"
 last_stat_slot=$(awk -F'\t' '$1 == "M" { print $2 }' <<<"$totals")
 (( last_stat_slot >= tip )) || die "the block statistics end at slot $last_stat_slot, before the tip slot $tip: no complete estimate"
 
@@ -105,7 +118,7 @@ derivation="The rate of an era is the changes (outputs created plus outputs spen
 stats_sha=$(sha256sum "$stats" | cut -d' ' -f1)
 jq -S -n --arg network "$network" --arg hardware "$hardware" --arg derivation "$derivation" --argjson r "$result" --argjson last "$last" \
   --argjson elapsed "$elapsed" --argjson processed "$processed" --argjson tip "$tip" \
-  --arg stats "$stats" --arg stats_sha "$stats_sha" --argjson stats_bytes "$(stat -c %s "$stats")" \
+  --arg stats "$stats_source" --arg stats_sha "$stats_sha" --argjson stats_bytes "$(stat -c %s "$stats")" \
   --arg raw_sha "$(sha256sum "$stage/address-tree-estimate-samples.tsv" | cut -d' ' -f1)" \
   --arg eras_sha "$(sha256sum "$eras" | cut -d' ' -f1)" --arg eras_source "$(jq -r '.source' "$eras")" '
   {recipe: "address-sync-estimate \($network)", network: $network, part: "address-tree", status: "estimate",
