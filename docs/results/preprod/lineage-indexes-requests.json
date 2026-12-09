@@ -1,0 +1,50 @@
+{
+  "assets": 3,
+  "chain_point": {
+    "block_hash": "6edeb4ad3a88a773af1a49ae1b4ef722e1d8737e265a2ad80da32c7ed53212d2",
+    "slot": 141115485
+  },
+  "hardware": "sizing-host",
+  "network": "preprod",
+  "part": "lineage-indexes",
+  "policy": "64adbd9cd944738680f670cbd0456294951b20ac12eb1f3ebeb0dc88",
+  "raw": [
+    {
+      "file": "lineage-indexes-requests.tsv",
+      "sha256": "5ac7c34af9e0bcb9156f153d56f44ac84f1474515d58e13e1c52bb9ff9cf1602"
+    }
+  ],
+  "readbacks": {
+    "count": 2,
+    "failed": 0,
+    "output_bytes": [
+      259,
+      227
+    ],
+    "seconds": [
+      0.0023094266653060913,
+      0.0024884622544050217
+    ]
+  },
+  "recipe": "lineage-sample preprod 64adbd9cd944738680f670cbd0456294951b20ac12eb1f3ebeb0dc88",
+  "replay": {
+    "bytes": 45384,
+    "outcome": "complete",
+    "seconds": 0.026740376837551594,
+    "transactions": 8
+  },
+  "status": "measured",
+  "walks": {
+    "count": 2,
+    "links": [
+      3,
+      1
+    ],
+    "not_reached": 0,
+    "reached_mint": 2,
+    "seconds": [
+      0.024309877306222916,
+      0.00238944124430418
+    ]
+  }
+}
