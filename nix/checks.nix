@@ -327,14 +327,6 @@ let
         bash scripts/report.sh --results "$t" --page "$t/page.md"
         expect_cell "$t/page.md" mainnet "Address tree" 1 "pending (fixture reason for mainnet/address-tree)"
 
-        # The receipt of an invocation record is read by no cell and is not taken for a result.
-        t=$work/receipt
-        cp -r "$work/base" "$t"
-        cp "$work/page.md" "$t/page.md"
-        printf '{"accepted": true}\n' >"$t/mainnet/archive-invocation.json"
-        bash scripts/report.sh --results "$t" --page "$t/page.md"
-        expect_cell "$t/page.md" mainnet "Address tree" 1 "2.0 h (up to 60 s late) [^mainnet-address-tree-sync]"
-
         # Each mutation must apply (the file changes) and must be refused with a
         # diagnostic naming the file and the field.
         refuse() {
@@ -1096,9 +1088,7 @@ let
           scan)
             reached=true
             [ "$FAKE_MODE" != short ] || reached=false
-            invoked=', "invocations": '$FAKE_INVOCATIONS
-            [ "$FAKE_INVOCATIONS" != none ] || invoked=
-            echo '{"network": "preprod", "blocks": 1000, "transactions": 4000, "outputs_created": 9000, "first": '"$point"', "last": '"$point"', "started_utc": "2026-12-09T00:00:00Z", "finished_utc": "2026-12-09T01:00:00Z", "seconds": 3600.4, "reached_tip": '$reached', "live_outputs": 12'$invoked'}' >"$target/scan-summary.json" ;;
+            echo '{"network": "preprod", "blocks": 1000, "transactions": 4000, "outputs_created": 9000, "first": '"$point"', "last": '"$point"', "started_utc": "2026-12-09T00:00:00Z", "finished_utc": "2026-12-09T01:00:00Z", "seconds": 3600.4, "reached_tip": '$reached', "live_outputs": 12}' >"$target/scan-summary.json" ;;
           sizes)
             echo '{"network": "preprod", "chain_point": '"$point"', "directory_bytes": 1000000, "columns": [{"name": "tx_index", "entries": 10, "key_bytes": 320, "value_bytes": 450}, {"name": "blocks", "entries": 2, "key_bytes": 16, "value_bytes": 200}, {"name": "spent_by", "entries": 20, "key_bytes": 720, "value_bytes": 640}, {"name": "asset_txs", "entries": 5, "key_bytes": 400, "value_bytes": 0}, {"name": "filtered", "entries": 3, "key_bytes": 96, "value_bytes": 3000}, {"name": "live", "entries": 1, "key_bytes": 36, "value_bytes": 57}, {"name": "rollback", "entries": 2, "key_bytes": 16, "value_bytes": 70}]}' ;;
           fetch-sample)
@@ -1114,8 +1104,8 @@ let
         FAKE
         chmod +x "$w/bin/scanner"
         LOCKNESS_FIXTURES=1 SIZING_ROOT=$w/root RESULTS_DIR=$w/results ARCHIVE_SCAN=$w/bin/scanner \
-          POLICY=$(printf 'c%.0s' $(seq 1 56)) WINDOW_START_SLOT=100 MIN_FREE_GB=0 FAKE_MODE=ok FAKE_INVOCATIONS=1
-        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR ARCHIVE_SCAN POLICY WINDOW_START_SLOT MIN_FREE_GB FAKE_MODE FAKE_INVOCATIONS
+          POLICY=$(printf 'c%.0s' $(seq 1 56)) WINDOW_START_SLOT=100 MIN_FREE_GB=0 FAKE_MODE=ok
+        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR ARCHIVE_SCAN POLICY WINDOW_START_SLOT MIN_FREE_GB FAKE_MODE
         sums() { (cd "$w/results/preprod" && { sha256sum -- * 2>/dev/null || true; } | sort); }
         refuses() {  # <name> <command...>: it fails and leaves every result as it was
           local name=$1 before after
@@ -1132,25 +1122,9 @@ let
 
         bash scripts/archive-scan.sh preprod
         r=$w/results/preprod/archive-index-sync.json
-        jq -e '.part == "archive-index" and .status == "measured" and .hardware == "fixture-host" and .chain_point.slot == 5000 and .duration_s == 3600 and .blocks == 1000 and .live_outputs == 12 and .window_start_slot == 100' "$r" >/dev/null
+        jq -e '.part == "archive-index" and .status == "measured" and .hardware == "fixture-host" and .chain_point.slot == 5000 and .live_outputs == 12 and .window_start_slot == 100 and .pending_reason == "initial-scan time published separately" and (has("duration_s") | not) and (has("blocks") | not) and (has("last_invocation") | not)' "$r" >/dev/null
         [ "$(jq -r '.raw[0].sha256' "$r")" = "$(sha256sum "$w/results/preprod/archive-scan-summary.txt" | cut -d' ' -f1)" ]
-        echo "ok   archive-scan publishes the duration, the counts and the chain point of the last block"
-        jq -e '.invocations == 1 and (has("pending_reason") | not)' "$r" >/dev/null
-        # the directory records more than one invocation, or none: no duration and no totals, the reason in the result
-        for mode in 2 none; do
-          FAKE_INVOCATIONS=$mode bash scripts/archive-scan.sh preprod
-          jq -e --arg mode "$mode" '
-            (has("duration_s") | not) and (has("blocks") | not) and (has("duration_resolution_s") | not)
-            and .chain_point.slot == 5000 and .live_outputs == 12 and .status == "measured"
-            and .last_invocation.seconds == 3600.4 and .last_invocation.blocks == 1000
-            and .pending_reason == (if $mode == "2" then "scan resumed; total time not measured" else "no invocation record" end)
-            and (if $mode == "2" then .invocations == 2 else .invocations == null end)' "$r" >/dev/null
-          [ "$(jq -r '.raw[0].sha256' "$r")" = "$(sha256sum "$w/results/preprod/archive-scan-summary.txt" | cut -d' ' -f1)" ]
-          echo "ok   archive-scan publishes no duration when invocations are $mode"
-        done
-        bash scripts/archive-scan.sh preprod
-        jq -e '.invocations == 1 and .duration_s == 3600 and (has("pending_reason") | not) and (has("last_invocation") | not)' "$r" >/dev/null
-        echo "ok   a single invocation publishes its duration again"
+        echo "ok   archive-scan publishes the chain point of the last block and no duration"
         refuses archive-scan-invalid-network bash scripts/archive-scan.sh ../preprod
         refuses archive-scan-unknown-network bash scripts/archive-scan.sh nowhere
         refuses archive-scan-failed-scanner env FAKE_MODE=fail bash scripts/archive-scan.sh preprod
@@ -1199,6 +1173,17 @@ let
         jq -e '.db_bytes == 3189 and .part == "archive-copy"' "$w/results/preprod/archive-copy-tip.json" >/dev/null
         jq -e '.db_bytes == 1760 and .part == "lineage-indexes"' "$w/results/preprod/lineage-indexes-tip.json" >/dev/null
         echo "ok   archive-sizes publishes the bytes of the columns of each part"
+        # a completed scan and its sizes reach the report: the sizes are published, the duration is pending
+        mkdir -p "$w/rep"
+        jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$w/results/pending.json"
+        printf '# Page\n\n<!-- report:begin preprod -->\n<!-- report:end preprod -->\n\n<!-- report:begin mainnet -->\n<!-- report:end mainnet -->\n' >"$w/rep/page.md"
+        bash scripts/report.sh --results "$w/results" --page "$w/rep/page.md"
+        row=$(grep -F '| Archive index |' "$w/rep/page.md" | head -n 1)
+        case $row in
+          *"| pending (initial-scan time published separately) | "*"[^preprod-archive-index-tip]"*) ;;
+          *) echo "FAIL the archive index row does not show the pending duration and the published size: $row" >&2; exit 1 ;;
+        esac
+        echo "ok   a completed scan publishes its sizes and the pending initial-scan cell"
         refuses archive-sizes-failed-scanner env FAKE_MODE=fail bash scripts/archive-sizes.sh preprod
         refuses archive-sizes-invalid-network bash scripts/archive-sizes.sh ../preprod
 
@@ -1216,55 +1201,6 @@ let
         refuses lineage-sample-failed-scanner env FAKE_MODE=fail bash scripts/lineage-sample.sh preprod "$POLICY"
         refuses lineage-sample-bad-policy bash scripts/lineage-sample.sh preprod nothex
         refuses lineage-sample-invalid-network bash scripts/lineage-sample.sh ../preprod "$POLICY"
-        # an archive without the scanner's invocation record: resumed, unless the files of the run prove one process
-        row() { printf '2026-12-09T00:%s:00Z\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5"; }
-        prov() {  # <name> <run.env extra lines>; the rows of the continuity file come on standard input
-          local d=$w/$1/preprod/archive
-          mkdir -p "$d/db"
-          {
-            printf 'start_utc=2026-12-09T00:00:00Z\nscanner_pid=4242\nproc_start=987654\n%s\n' "$2"
-            printf 'command=%s scan --network preprod --database %s/db --output-dir %s --policy %s --window-start-slot 100 --stop-at-tip\n' "$w/bin/scanner" "$d" "$d" "$POLICY"
-          } >"$d/run.env"
-          if [ "$3" != nofile ]; then { printf 'utc\tpid\tproc_start\talive\tslot\n'; cat; } >"$d/continuity.tsv"; fi
-        }
-        run_prov() { env SIZING_ROOT="$w/$1" FAKE_INVOCATIONS=none bash scripts/archive-scan.sh preprod; }
-        pending_prov() {  # <name> <reason fragment>: no duration, the reason in the result and in the receipt
-          run_prov "$1"
-          jq -e '(has("duration_s") | not) and .pending_reason == "no invocation record" and .invocations == null' "$r" >/dev/null
-          jq -e --arg why "$2" '.accepted == false and (.reasons | any(contains($why)))' "$w/results/preprod/archive-invocation.json" >/dev/null
-          echo "ok   $1: no invocation record, $2"
-        }
-        valid_rows() { row 10 4242 987654 1 1000; row 11 4242 987654 1 1500; row 12 4242 987654 1 2500; row 13 4242 987654 1 3500; row 14 4242 987654 1 4500; row 15 4242 987654 0 4600; }
-        valid_rows | prov valid "" file
-        run_prov valid
-        jq -e '.invocations == 1 and .invocations_source == "provenance-receipt" and .duration_s == 3600 and (has("pending_reason") | not)' "$r" >/dev/null
-        jq -e '.accepted == true and .reasons == [] and .continuity.rows == 6 and .continuity.largest_gap_s == 60 and .end.chain_point.slot == 5000 and .start.utc == "2026-12-09T00:00:00Z"' "$w/results/preprod/archive-invocation.json" >/dev/null
-        for name in archive-invocation.json archive-continuity.tsv archive-scan-summary.txt; do
-          jq -e --arg n "$name" --arg s "$(sha256sum "$w/results/preprod/$name" | cut -d' ' -f1)" '.raw | any(.file == $n and .sha256 == $s)' "$r" >/dev/null
-        done
-        echo "ok   a receipt that proves one process publishes the duration, the receipt and the rows it rests on"
-        { row 10 4242 987654 1 1000; row 11 4242 987654 1 1500; row 12 4243 987654 1 2500; row 13 4242 987654 1 3500; } | prov pidchange "" file
-        pending_prov pidchange "another process"
-        { row 10 4242 987654 1 1000; row 11 4242 111111 1 1500; row 12 4242 987654 1 2500; } | prov startchange "" file
-        pending_prov startchange "another process"
-        { row 10 4242 987654 1 1000; row 11 4242 987654 1 1500; row 17 4242 987654 1 2500; } | prov gap "" file
-        pending_prov gap "gap over 5 minutes"
-        { row 10 4242 987654 1 1000; row 11 4242 987654 0 1500; row 12 4242 987654 1 2500; } | prov middledead "" file
-        pending_prov middledead "not alive before the last row"
-        { row 10 4242 987654 1 1000; row 11 4242 987654 1 6000; } | prov latesummary "" file
-        pending_prov latesummary "does not lie after the last row"
-        prov norows "" nofile </dev/null
-        pending_prov norows "continuity.tsv is missing"
-        row 10 4242 987654 1 1000 | sed 's/\t/ /g' | prov spaces "" file
-        pending_prov spaces "malformed row"
-        row 10 4242 987654 1 1000 | prov nopid "" file
-        sed -i '/^scanner_pid=/d' "$w/nopid/preprod/archive/run.env"
-        pending_prov nopid "no scanner_pid"
-        # the scanner's own record wins: a log that shows two invocations is resumed whatever the files say
-        valid_rows | prov twice "" file
-        env SIZING_ROOT="$w/twice" FAKE_INVOCATIONS=2 bash scripts/archive-scan.sh preprod
-        jq -e '(has("duration_s") | not) and .pending_reason == "scan resumed; total time not measured"' "$r" >/dev/null
-        echo "ok   a log of two invocations is resumed whatever the receipt files say"
         echo "ok   recipes-archive-and-lineage"
         )
         echo "recipes-on-fixtures: all fixture cases behave as stated"

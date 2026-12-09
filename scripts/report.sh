@@ -16,8 +16,6 @@
 # generation and names the file and the field. A measured result that gives no
 # figure for a cell may carry pending_reason, the text the cell shows after
 # "pending"; it takes the place of the pending reason of the part.
-# The receipt archive-invocation.json is read by no cell: it is named as a raw file by the
-# result that rests on it, which checks its sha256.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -49,7 +47,7 @@ done
 files=()
 for net in "${networks[@]}"; do
   [[ -d $results/$net ]] || continue
-  while IFS= read -r f; do files+=("$f"); done < <(find "$results/$net" -maxdepth 1 -name "*.json" ! -name archive-invocation.json | sort)
+  while IFS= read -r f; do files+=("$f"); done < <(find "$results/$net" -maxdepth 1 -name "*.json" | sort)
 done
 
 # every raw file a result names must still be what the result recorded
