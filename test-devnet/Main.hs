@@ -47,7 +47,6 @@ import System.Timeout (timeout)
 import Test.Hspec
     ( aroundAll
     , describe
-    , expectationFailure
     , hspec
     , it
     , shouldSatisfy
@@ -70,20 +69,37 @@ main =
                         queryTip >=> (`shouldSatisfy` (/= Nothing))
                     it
                         "has the follower apply blocks until its last point is the \
-                        \node's tip, above block zero"
+                        \node's tip, above block zero, and keep up with it"
                         $ \socket -> withFollower (config socket) $ \lastApplied -> do
                             seen <- newIORef (Nothing, Nothing)
-                            reached <-
-                                timeout (60 * seconds) (untilTip socket lastApplied seen)
-                            observed <- readIORef seen
-                            case reached of
-                                Just () -> pure ()
-                                Nothing ->
-                                    expectationFailure $
-                                        "within a minute the follower's last applied \
-                                        \point never equalled the node's tip; last \
-                                        \seen (follower, node): "
-                                            <> show observed
+                            let reach minimum' =
+                                    timeout
+                                        (60 * seconds)
+                                        (untilTip socket lastApplied seen minimum')
+                                        >>= maybe (failure seen) pure
+                            first <- reach warmUpBlocks
+                            -- a follower that stopped applying after some
+                            -- blocks has matched the tip once; it cannot match
+                            -- it again after the node has moved on
+                            _ <- reach (first + keepUpBlocks)
+                            pure ()
+
+{- | The follower must match a tip that is already this many blocks long,
+ten seconds of devnet, and then match it again after the node has added
+the second number of blocks.
+-}
+warmUpBlocks, keepUpBlocks :: Word64
+warmUpBlocks = 100
+keepUpBlocks = 20
+
+failure :: IORef (Maybe BlockPoint, Maybe Tip) -> IO a
+failure seen = do
+    observed <- readIORef seen
+    ioError $
+        userError $
+            "within a minute the follower's last applied point never equalled \
+            \the node's tip; last seen (follower, node): "
+                <> show observed
 
 seconds :: Int
 seconds = 1000000
@@ -131,14 +147,16 @@ queryTip socket = do
 {- | The node keeps producing blocks, a block every tenth of a second, so
 the node's tip is read between two reads of the follower's last point,
 repeatedly, until the tip is the follower's last point and its block
-number is above zero. The last reads are kept for the failure message.
+number is at least the given one. Returns that block number. The last
+reads are kept for the failure message.
 -}
 untilTip
     :: FilePath
     -> IO (Maybe BlockPoint)
     -> IORef (Maybe BlockPoint, Maybe Tip)
-    -> IO ()
-untilTip socket lastApplied seen = go
+    -> Word64
+    -> IO Word64
+untilTip socket lastApplied seen minimumBlock = go
   where
     go = do
         before <- lastApplied
@@ -147,7 +165,7 @@ untilTip socket lastApplied seen = go
         writeIORef seen (after, tip)
         case tip of
             Just t
-                | tipBlockNumber t > 0
+                | tipBlockNumber t >= minimumBlock
                 , Just (tipPoint t) `elem` [before, after] ->
-                    pure ()
+                    pure (tipBlockNumber t)
             _ -> threadDelay 20000 >> go
