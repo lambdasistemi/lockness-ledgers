@@ -1601,6 +1601,14 @@ let
         grep -qF "slot 25000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
         cp "$w/tip.keep" "$w/results/preprod/address-tree-tip.json"
         echo "ok   rollback-depth refuses a tip result and a stream that name one slot with different block hashes, naming both"
+        # a copy torn inside the last block the depth counts: that block is cut and the depth is counted over complete blocks
+        cp "$c/block-stats.tsv" "$w/bs.keep1"
+        sed -i "s/^25000\t$hash_c\t0\t0\t0\t0/25000\t$hash_c\t1\t1\t100\t0/" "$c/block-stats.tsv"
+        refuses rollback-depth-torn-inside-the-last-block-of-the-depth env ROLLBACK_DEPTH=25 bash scripts/rollback-depth.sh preprod
+        ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod
+        jq -e --arg h "$hash_c" '.trimmed_blocks == 1 and .chain_point == {slot: 24000, block_hash: $h} and .blocks == 20 and .created == 2 and .spent == 3 and .spent_bytes_known == 200 and .spent_size_unknown == 1 and .operations == 5' "$r" >/dev/null
+        cp "$w/bs.keep1" "$c/block-stats.tsv"
+        echo "ok   rollback-depth counts the depth over complete blocks that agree with the statistics, and names the end point it cut back to"
         refuses rollback-depth-stream-shorter-than-the-depth bash scripts/rollback-depth.sh preprod
         refuses rollback-depth-bad-depth env ROLLBACK_DEPTH=0 bash scripts/rollback-depth.sh preprod
         refuses rollback-depth-without-a-rate env UNDO_RATE_PER_S= ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod

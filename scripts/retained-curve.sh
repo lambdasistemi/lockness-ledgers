@@ -63,16 +63,17 @@ cp "$data/block-stats.tsv" "$stage/block-stats.tsv"
 stream_sha=$(sha256sum "$stage/change-stream.tsv" | cut -d' ' -f1)
 stats_sha=$(sha256sum "$stage/block-stats.tsv" | cut -d' ' -f1)
 
-first_slot=$(awk -F'\t' '$1 == "B" { print $2; exit }' "$stage/change-stream.tsv")
-[[ $first_slot =~ ^[0-9]+$ ]] || die "the change stream holds no block"
 tip_slot=$(jq '.chain_point.slot' "$tip")
+agree_stream "$stage/change-stream.tsv" "$stage/block-stats.tsv" "$stage"
+torn_line=$agree_torn
+trimmed=$agree_trimmed
+stream_input=$agree_input
 
-# block statistics: the leaves at the tip slot, the last slot, the hash of every slot of the window
-stats=$(awk -F'\t' -v tip="$tip_slot" -v from="$first_slot" -v out="$stage/window-hashes.tsv" '
+# block statistics: the leaves at the tip slot, the last slot and the hash at the tip slot
+stats=$(awk -F'\t' -v tip="$tip_slot" '
   { s = $1 + 0 }
   s <= tip { created += $4; spent += $6 }
   s == tip { at_tip = $2 }
-  s >= from { print s "\t" $2 "\t" $4 "\t" $6 > out }
   END { print "L\t" created - spent; print "M\t" s; print "T\t" at_tip }' "$stage/block-stats.tsv")
 leaves=$(awk -F'\t' '$1 == "L" { print $2 }' <<<"$stats")
 last_stat=$(awk -F'\t' '$1 == "M" { print $2 }' <<<"$stats")
@@ -83,47 +84,16 @@ tip_hash=$(jq -r '.chain_point.block_hash' "$tip")
 [[ $tip_hash == "$tip_stat_hash" ]] ||
   die "slot $tip_slot is named by two sources with different block hashes: the tip result $tip_hash, the block statistics ${tip_stat_hash:-none}"
 
-# a line half written at the end is dropped; a last block whose counts differ from the statistics is cut; any other disagreement refuses
-torn_line=0
-if [[ -n $(tail -c 1 "$stage/change-stream.tsv") ]]; then
-  sed -i '$ d' "$stage/change-stream.tsv"
-  torn_line=1
-fi
-check=$(awk -F'\t' -v hashes="$stage/window-hashes.tsv" '
-  function finish() { if (idx > 0 && (c != cr[slot] || s != sp[slot])) { bad[idx] = slot; badline[idx] = bline } }
-  BEGIN { while ((getline line < hashes) > 0) { split(line, f, "\t"); cr[f[1] + 0] = f[3] + 0; sp[f[1] + 0] = f[4] + 0 } }
-  $1 == "B" { finish(); idx++; slot = $2 + 0; bline = NR; c = 0; s = 0; next }
-  $1 == "C" { c++; next }
-  $1 == "S" { s++ }
-  END {
-    finish()
-    for (i in bad) if (i + 0 < idx) { print "ERR\tslot " bad[i] ": the change stream and the block statistics count a different number of outputs created or spent"; exit 4 }
-    if (idx in bad) print "TRIM\t" badline[idx]; else print "OK"
-  }' "$stage/change-stream.tsv") || die "$(awk -F'\t' '$1 == "ERR" { print $2 }' <<<"$check")"
-trimmed=0
-if [[ $check == TRIM* ]]; then
-  cut_line=${check#TRIM$'\t'}
-  head -n "$((cut_line - 1))" "$stage/change-stream.tsv" >"$stage/trimmed.tsv"
-  mv "$stage/trimmed.tsv" "$stage/change-stream.tsv.cut"
-  trimmed=1
-fi
-stream_input=$stage/change-stream.tsv
-[[ $trimmed == 0 ]] || stream_input=$stage/change-stream.tsv.cut
-grep -q '^B	' "$stream_input" || die "nothing is left of the change stream after the last block was cut"
-
 # the stream: changed leaves per cadence, with the outputs created and spent inside one interval left out
-counts=$(awk -F'\t' -v hour="$hour_slots" -v epoch="$epoch_slots" -v hashes="$stage/window-hashes.tsv" '
+counts=$(awk -F'\t' -v hour="$hour_slots" -v epoch="$epoch_slots" '
   function interval(cad, idx, slot) {
     if (cad == 1) return idx
     if (cad == 2) return int((idx - 1) / 10)
     if (cad == 3) return int(slot / hour)
     return int(slot / epoch)
   }
-  BEGIN { while ((getline line < hashes) > 0) { split(line, f, "\t"); known[f[1] + 0] = f[2] } }
   $1 == "B" {
     idx++; slot = $2 + 0
-    if (!(slot in known)) { print "ERR\tno block statistic at stream slot " slot; exit 4 }
-    if (known[slot] != $3) { print "ERR\tslot " slot " is named by two sources with different block hashes: the change stream " $3 ", the block statistics " known[slot]; exit 4 }
     if (idx == 1) first = slot
     last = slot; lasthash = $3
     next
@@ -141,7 +111,7 @@ counts=$(awk -F'\t' -v hour="$hour_slots" -v epoch="$epoch_slots" -v hashes="$st
     print "W\t" first "\t" last "\t" idx "\t" lasthash
     for (c = 1; c <= 4; c++) print "N\t" c "\t" leaves[c] + 0
     print "I\t" interval(1, idx, last) - interval(1, 1, first) + 1 "\t" interval(2, idx, last) - interval(2, 1, first) + 1 "\t" interval(3, idx, last) - interval(3, 1, first) + 1 "\t" interval(4, idx, last) - interval(4, 1, first) + 1
-  }' "$stream_input") || die "$(awk -F'\t' '$1 == "ERR" { print $2 }' <<<"$counts")"
+  }' "$stream_input") || die "the change stream cannot be read"
 window=$(awk -F'\t' '$1 == "W"' <<<"$counts")
 IFS=$'\t' read -r _ w_first w_last w_blocks w_hash <<<"$window"
 stream_end_hash=$w_hash
