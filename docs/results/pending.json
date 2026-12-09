@@ -28,6 +28,8 @@
   "preprod/asset-tree": "the asset tree needs the cardano-utxo-csmt revision of lambdasistemi/cardano-utxo-csmt#242, not yet measured",
   "preprod/asset-tree/rollback": "rollback cost at depth 2160 not measured; cardano-utxo-csmt #251, #252",
   "preprod/fits": "no configuration is summed yet: the address tree, the archive and the curve of preprod are not all measured",
+  "preprod/lineage-indexes/answer": "the lineage read-back is not measured: a read-back may return an output spent later in the same slot",
+  "preprod/lineage-indexes/latency": "the lineage read-back is not measured: a read-back may return an output spent later in the same slot",
   "preprod/lineage-indexes/memory": "the memory of the archive queries is not measured",
   "preprod/lineage-indexes/proof": "the lineage indexes answer without a proof",
   "preprod/lineage-indexes/rollback": "rollback cost at depth 2160 not measured; cardano-utxo-csmt #251, #252",

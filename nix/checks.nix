@@ -622,24 +622,6 @@ let
         grep -Fq "[^preprod-archive-index-requests]: slot 900, block $hash_a, hardware fixture-host" "$t/page.md"
         expect_cell "$t/page.md" preprod "Lineage indexes" 5 "pending (fixture reason for preprod/lineage-indexes)"
         echo "ok   the archive index fills its answer and latency cells from the fetch sample and leaves its proof cell pending with its own reason"
-        # the lineage indexes are read back one asset at a time: the answer is the median output read back, the latency the readback time (nearest rank, failed readbacks left out)
-        jq '. + {"preprod/lineage-indexes/proof": "the lineage indexes answer without a proof"}' "$t/pending.json" >"$t/pending.json.new"
-        mv "$t/pending.json.new" "$t/pending.json"
-        printf 'asset\tkind\n' >"$t/preprod/lineage-indexes-requests.tsv"
-        rawsha=$(sha256sum "$t/preprod/lineage-indexes-requests.tsv" | cut -d' ' -f1)
-        jq -n --arg h "$hash_b" --arg rawsha "$rawsha" '{recipe: "lineage-sample preprod x", network: "preprod", part: "lineage-indexes", status: "measured", chain_point: {slot: 901, block_hash: $h}, hardware: "fixture-host", policy: "x", assets: 4, walks: {count: 4, reached_mint: 4, not_reached: 0, links: [3, 2, 4, 1], seconds: [0.5, 0.4, 0.6, 0.1]}, readbacks: {count: 4, failed: 1, output_bytes: [100, 300, null, 200], seconds: [0.010, 0.030, null, 0.020]}, replay: {outcome: "complete", transactions: 7, bytes: 2000, seconds: 1.5}, raw: [{file: "lineage-indexes-requests.tsv", sha256: $rawsha}]}' >"$t/preprod/lineage-indexes-requests.json"
-        bash scripts/report.sh --results "$t" --page "$t/page.md"
-        expect_cell "$t/page.md" preprod "Lineage indexes" 5 "200 B [^preprod-lineage-indexes-requests]"
-        expect_cell "$t/page.md" preprod "Lineage indexes" 6 "pending (the lineage indexes answer without a proof)"
-        expect_cell "$t/page.md" preprod "Lineage indexes" 7 "p50 20.0 ms, p99 30.0 ms [^preprod-lineage-indexes-requests]"
-        grep -Fq "[^preprod-lineage-indexes-requests]: slot 901, block $hash_b, hardware fixture-host" "$t/page.md"
-        # every readback failed: no figure, the cells fall back to their pending reason
-        jq '.readbacks |= (.failed = 4 | .output_bytes = [null, null, null, null] | .seconds = [null, null, null, null])' "$t/preprod/lineage-indexes-requests.json" >"$t/preprod/lineage-indexes-requests.json.new"
-        mv "$t/preprod/lineage-indexes-requests.json.new" "$t/preprod/lineage-indexes-requests.json"
-        bash scripts/report.sh --results "$t" --page "$t/page.md"
-        expect_cell "$t/page.md" preprod "Lineage indexes" 5 "pending (fixture reason for preprod/lineage-indexes)"
-        expect_cell "$t/page.md" preprod "Lineage indexes" 7 "pending (fixture reason for preprod/lineage-indexes)"
-        echo "ok   the lineage indexes fill their answer and latency cells from the readbacks that succeeded and show no figure when none did"
         echo "report-fixtures: all fixture cases behave as stated"
       '';
     };

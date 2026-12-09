@@ -113,17 +113,13 @@ def columns: [
   {id: "proof", label: "Proof size", kind: "requests"},
   {id: "latency", label: "Latency", kind: "requests"}];
 
-def rank($q; $a): $a[(($q * ($a | length)) | ceil) - 1];
 # the figures of the request cells, from the field each part measures them in: the address tree from its sample of
-# addresses and proofs, the archive index from the fetch of a transaction, the lineage indexes from the readbacks that
-# succeeded (nearest rank, seconds shown as milliseconds)
+# addresses and proofs, the archive index from the fetch of a transaction
 def answer_bytes:
   if .part == "archive-index" then .transaction_bytes.p50
-  elif .part == "lineage-indexes" then ([.readbacks.output_bytes[]? | select(num)] | sort | if length > 0 then rank(0.5; .) else null end)
   else .utxos_by_address.answer_bytes.p50 end;
 def latency_ms:
   if .part == "archive-index" then {p50: .latency_ms.total.p50, p99: .latency_ms.total.p99}
-  elif .part == "lineage-indexes" then ([.readbacks.seconds[]? | select(num) | . * 1000] | sort | if length > 0 then {p50: rank(0.5; .), p99: rank(0.99; .)} else null end)
   else {p50: .proof.latency_ms.p50, p99: .proof.latency_ms.p99} end;
 
 # the text of one cell, from a measured result; null when its field is absent
