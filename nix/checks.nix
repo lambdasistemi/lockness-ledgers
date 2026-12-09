@@ -1065,6 +1065,15 @@ let
         test "$(wc -l <"$raw")" -eq 5
         echo "ok   request-sample measured from the drawn outputs (proof bytes $lo and $hi)"
 
+        # the recipe of the justfile hands a third argument, the output list, to the script
+        cp "$q" "$work/requests-before.json"
+        cp "$work/outputs.txt" "$work/other-outputs.txt"
+        rm -f "$q"
+        just request-sample preprod 2 "$work/other-outputs.txt"
+        jq -e --arg sha "$(sha256sum "$work/other-outputs.txt" | cut -d' ' -f1)" '.status == "measured" and .list_sha256 == $sha and .outputs == 2' "$q" >/dev/null
+        cp "$work/requests-before.json" "$q"
+        echo "ok   the request-sample recipe forwards the list of outputs"
+
         # an output the service no longer holds (404) is counted, never timed or sized
         first_tx=$(cut -d'#' -f1 "$work/outputs.txt" | head -n 1)
         mv "$api/proof/$first_tx" "$work/hidden-proof"
