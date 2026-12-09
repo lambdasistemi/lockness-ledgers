@@ -14,7 +14,10 @@
 # database bytes and the chain point) and the era history <results>/<network>/inputs/eras.json (epoch length and slot
 # length). The two big files are appended to by the scan: each is moved into the retained copy once and everything,
 # the hashes included, is computed from the copy. Every slot that two of the sources name must name the same block
-# hash.
+# hash, and the stream and the statistics must agree on the number of outputs created and spent in every block: a
+# block of the stream that disagrees is refused naming its slot, except the last, which is the one a scan still
+# writing can have torn, and is cut back (with a final line left half written) before anything is computed; the
+# result names the end point and the number of blocks cut.
 #
 # A changed leaf is an output created or spent inside an interval; one created and spent inside the same interval is
 # not a change of that interval. The storage per retained day is the leaf term, the changed leaves times the bytes per
@@ -69,7 +72,7 @@ stats=$(awk -F'\t' -v tip="$tip_slot" -v from="$first_slot" -v out="$stage/windo
   { s = $1 + 0 }
   s <= tip { created += $4; spent += $6 }
   s == tip { at_tip = $2 }
-  s >= from { print s "\t" $2 > out }
+  s >= from { print s "\t" $2 "\t" $4 "\t" $6 > out }
   END { print "L\t" created - spent; print "M\t" s; print "T\t" at_tip }' "$stage/block-stats.tsv")
 leaves=$(awk -F'\t' '$1 == "L" { print $2 }' <<<"$stats")
 last_stat=$(awk -F'\t' '$1 == "M" { print $2 }' <<<"$stats")
@@ -79,6 +82,34 @@ tip_stat_hash=$(awk -F'\t' '$1 == "T" { print $2 }' <<<"$stats")
 tip_hash=$(jq -r '.chain_point.block_hash' "$tip")
 [[ $tip_hash == "$tip_stat_hash" ]] ||
   die "slot $tip_slot is named by two sources with different block hashes: the tip result $tip_hash, the block statistics ${tip_stat_hash:-none}"
+
+# a line half written at the end is dropped; a last block whose counts differ from the statistics is cut; any other disagreement refuses
+torn_line=0
+if [[ -n $(tail -c 1 "$stage/change-stream.tsv") ]]; then
+  sed -i '$ d' "$stage/change-stream.tsv"
+  torn_line=1
+fi
+check=$(awk -F'\t' -v hashes="$stage/window-hashes.tsv" '
+  function finish() { if (idx > 0 && (c != cr[slot] || s != sp[slot])) { bad[idx] = slot; badline[idx] = bline } }
+  BEGIN { while ((getline line < hashes) > 0) { split(line, f, "\t"); cr[f[1] + 0] = f[3] + 0; sp[f[1] + 0] = f[4] + 0 } }
+  $1 == "B" { finish(); idx++; slot = $2 + 0; bline = NR; c = 0; s = 0; next }
+  $1 == "C" { c++; next }
+  $1 == "S" { s++ }
+  END {
+    finish()
+    for (i in bad) if (i + 0 < idx) { print "ERR\tslot " bad[i] ": the change stream and the block statistics count a different number of outputs created or spent"; exit 4 }
+    if (idx in bad) print "TRIM\t" badline[idx]; else print "OK"
+  }' "$stage/change-stream.tsv") || die "$(awk -F'\t' '$1 == "ERR" { print $2 }' <<<"$check")"
+trimmed=0
+if [[ $check == TRIM* ]]; then
+  cut_line=${check#TRIM$'\t'}
+  head -n "$((cut_line - 1))" "$stage/change-stream.tsv" >"$stage/trimmed.tsv"
+  mv "$stage/trimmed.tsv" "$stage/change-stream.tsv.cut"
+  trimmed=1
+fi
+stream_input=$stage/change-stream.tsv
+[[ $trimmed == 0 ]] || stream_input=$stage/change-stream.tsv.cut
+grep -q '^B	' "$stream_input" || die "nothing is left of the change stream after the last block was cut"
 
 # the stream: changed leaves per cadence, with the outputs created and spent inside one interval left out
 counts=$(awk -F'\t' -v hour="$hour_slots" -v epoch="$epoch_slots" -v hashes="$stage/window-hashes.tsv" '
@@ -110,7 +141,7 @@ counts=$(awk -F'\t' -v hour="$hour_slots" -v epoch="$epoch_slots" -v hashes="$st
     print "W\t" first "\t" last "\t" idx "\t" lasthash
     for (c = 1; c <= 4; c++) print "N\t" c "\t" leaves[c] + 0
     print "I\t" interval(1, idx, last) - interval(1, 1, first) + 1 "\t" interval(2, idx, last) - interval(2, 1, first) + 1 "\t" interval(3, idx, last) - interval(3, 1, first) + 1 "\t" interval(4, idx, last) - interval(4, 1, first) + 1
-  }' "$stage/change-stream.tsv") || die "$(awk -F'\t' '$1 == "ERR" { print $2 }' <<<"$counts")"
+  }' "$stream_input") || die "$(awk -F'\t' '$1 == "ERR" { print $2 }' <<<"$counts")"
 window=$(awk -F'\t' '$1 == "W"' <<<"$counts")
 IFS=$'\t' read -r _ w_first w_last w_blocks w_hash <<<"$window"
 stream_end_hash=$w_hash
@@ -123,7 +154,7 @@ mv "$stage/change-stream.tsv" "$snapshots/change-stream-$stream_sha.tsv"
 mv "$stage/block-stats.tsv" "$snapshots/block-stats-$stats_sha.tsv"
 db_bytes=$(jq '.db_bytes' "$tip")
 jq -S -n --arg network "$network" --arg hardware "$hardware" --arg counts "$counts" \
-  --argjson first "$w_first" --argjson last "$w_last" --argjson blocks "$w_blocks" --arg hash "$stream_end_hash" \
+  --argjson first "$w_first" --argjson last "$w_last" --argjson blocks "$w_blocks" --arg hash "$stream_end_hash" --argjson trimmed "$trimmed" --argjson torn "$torn_line" \
   --argjson leaves "$leaves" --argjson db "$db_bytes" --argjson slot_length "$slot_length" \
   --argjson rate "$UNDO_RATE_PER_S" --arg rate_source "$RATE_SOURCE" --argjson node "$NODE_BYTES" --arg node_source "$NODE_BYTES_SOURCE" \
   --arg stream "$data/change-stream.tsv" --arg stream_snapshot "$snapshots/change-stream-$stream_sha.tsv" --arg stream_sha "$stream_sha" --argjson stream_bytes "$(stat -c %s "$snapshots/change-stream-$stream_sha.tsv")" \
@@ -138,7 +169,7 @@ jq -S -n --arg network "$network" --arg hardware "$hardware" --arg counts "$coun
   | ["every-block", "every-10-blocks", "every-hour", "every-epoch"] as $names
   | {recipe: "retained-curve \($network)", network: $network, part: "retained-points", status: "measured",
      chain_point: {slot: $last, block_hash: $hash}, hardware: $hardware,
-     window: {first_slot: $first, last_slot: $last, blocks: $blocks},
+     window: {first_slot: $first, last_slot: $last, blocks: $blocks}, trimmed_blocks: $trimmed, torn_line_dropped: ($torn == 1),
      tree: {db_bytes: $db, leaves: $leaves, depth: $depth, bytes_per_leaf: $per_leaf, interior_nodes_per_changed_leaf: $depth,
             bytes_per_node: $node, bytes_per_node_source: $node_source},
      rates: {undo_per_s: $rate, source: $rate_source},

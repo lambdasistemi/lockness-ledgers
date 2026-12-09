@@ -1561,6 +1561,20 @@ let
         grep -qF "slot 25000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
         cp "$w/tip.keep" "$w/results/preprod/address-tree-tip.json"
         echo "ok   retained-curve refuses two sources that name one slot with different block hashes, in the stream and at the tip, naming both"
+        # the stream and the statistics agree on the lines of every block: a dropped line refuses, a torn last block is cut back
+        grep -v 'S	o4#0' "$w/stream.keep" >"$c/change-stream.tsv"
+        if bash scripts/retained-curve.sh preprod 2>"$w/err"; then echo "FAIL retained-curve accepted a block whose spend line was dropped" >&2; exit 1; fi
+        grep -qF "slot 6000" "$w/err"
+        cp "$w/stream.keep" "$c/change-stream.tsv"
+        sed -i "s/^25000\t$hash_c\t0\t0\t0\t0/25000\t$hash_c\t1\t1\t100\t0/" "$c/block-stats.tsv"
+        bash scripts/retained-curve.sh preprod
+        jq -e --arg h "$hash_c" '.trimmed_blocks == 1 and .window == {first_slot: 1000, last_slot: 24000, blocks: 24} and .chain_point == {slot: 24000, block_hash: $h}' "$r" >/dev/null
+        cp "$w/bs.keep0" "$c/block-stats.tsv"
+        { cat "$w/stream.keep"; printf 'S\to9'; } >"$c/change-stream.tsv"
+        bash scripts/retained-curve.sh preprod
+        jq -e '.torn_line_dropped == true and .trimmed_blocks == 0 and .window.blocks == 25 and .chain_point.slot == 25000' "$r" >/dev/null
+        cp "$w/stream.keep" "$c/change-stream.tsv"
+        echo "ok   retained-curve refuses a block whose lines disagree with the statistics, cuts back a torn last block and a half-written line, and names the end point"
         refuses retained-curve-without-a-rate env UNDO_RATE_PER_S= bash scripts/retained-curve.sh preprod
         refuses retained-curve-invalid-network bash scripts/retained-curve.sh ../preprod
         cp "$c/block-stats.tsv" "$w/bs.keep"; head -n 10 "$w/bs.keep" >"$c/block-stats.tsv"
