@@ -1305,6 +1305,41 @@ let
         refuses lineage-sample-failed-scanner env FAKE_MODE=fail bash scripts/lineage-sample.sh preprod "$POLICY"
         refuses lineage-sample-bad-policy bash scripts/lineage-sample.sh preprod nothex
         refuses lineage-sample-invalid-network bash scripts/lineage-sample.sh ../preprod "$POLICY"
+
+        # the archive directory is named by ARCHIVE_DIR: a plain name under the sizing root of the network, never a path
+        for recipe in archive-sizes archive-fetch-sample lineage-sample archive-scan; do
+          case $recipe in
+            archive-sizes | archive-scan) args="preprod" ;;
+            archive-fetch-sample) args="preprod 5" ;;
+            lineage-sample) args="preprod $POLICY" ;;
+          esac
+          for bad in ../archive /srv/prod-hot a/b Archive -x; do
+            # shellcheck disable=SC2086
+            if env ARCHIVE_DIR=$bad bash scripts/$recipe.sh $args 2>"$w/err"; then
+              echo "FAIL $recipe accepted ARCHIVE_DIR=$bad" >&2
+              exit 1
+            fi
+            grep -qF "ARCHIVE_DIR" "$w/err"
+          done
+        done
+        for recipe in archive-sizes archive-fetch-sample lineage-sample; do
+          case $recipe in
+            archive-sizes) args="preprod" ;;
+            archive-fetch-sample) args="preprod 5" ;;
+            lineage-sample) args="preprod $POLICY" ;;
+          esac
+          # shellcheck disable=SC2086
+          if env ARCHIVE_DIR=elsewhere bash scripts/$recipe.sh $args 2>"$w/err"; then
+            echo "FAIL $recipe read the default directory although ARCHIVE_DIR names another" >&2
+            exit 1
+          fi
+          grep -qF "elsewhere/db" "$w/err"
+        done
+        mkdir -p "$w/root/preprod/archive-final/db"
+        ARCHIVE_DIR=archive-final bash scripts/archive-sizes.sh preprod
+        ARCHIVE_DIR=archive-final bash scripts/archive-scan.sh preprod
+        test -s "$w/root/preprod/archive-final/run.env"
+        echo "ok   the archive recipes take their directory from ARCHIVE_DIR, a plain name"
         echo "ok   recipes-archive-and-lineage"
         )
         # the recipes of the final report, on fixtures: nothing here reads the host
@@ -1448,13 +1483,13 @@ let
           cont 2026-12-09T02:41:51Z 100 200 0 900
         }
         pending_with() {  # <name> <regular expression the reason must match>
-          bash scripts/archive-duration.sh preprod archive-final
+          env ARCHIVE_DIR=archive-final bash scripts/archive-duration.sh preprod
           jq -e --arg re "$2" '.status == "measured" and (has("duration_s") | not) and (.pending_reason | test($re))' "$w/results/preprod/archive-index-sync.json" >/dev/null ||
             { echo "FAIL $1: $(jq -c '[.duration_s, .pending_reason]' "$w/results/preprod/archive-index-sync.json")" >&2; exit 1; }
           echo "ok   archive-duration $1: no time, reason named"
         }
         good_continuity
-        bash scripts/archive-duration.sh preprod archive-final
+        env ARCHIVE_DIR=archive-final bash scripts/archive-duration.sh preprod
         r=$w/results/preprod/archive-index-sync.json
         jq -e --arg h "$hash_d" '.status == "measured" and .part == "archive-index" and .hardware == "fixture-host" and .chain_point == {slot: 900, block_hash: $h} and .live_outputs == 12 and .duration_s == 364 and .duration_resolution_s == 60 and .summary_mtime_utc == "2026-12-09T02:40:55Z" and (has("pending_reason") | not)' "$r" >/dev/null
         for f in run.env continuity.tsv scan-summary.json invocations.tsv; do
@@ -1483,10 +1518,10 @@ let
         pending_with "no continuity record" 'continuity'
         good_continuity
         mv "$a/scan-summary.json" "$w/s.moved"
-        refuses archive-duration-without-a-summary bash scripts/archive-duration.sh preprod archive-final
+        refuses archive-duration-without-a-summary env ARCHIVE_DIR=archive-final bash scripts/archive-duration.sh preprod
         mv "$w/s.moved" "$a/scan-summary.json"; touch -d '2026-12-09T02:40:55Z' "$a/scan-summary.json"
-        refuses archive-duration-invalid-network bash scripts/archive-duration.sh ../preprod archive-final
-        refuses archive-duration-path-like-directory bash scripts/archive-duration.sh preprod ../archive-final
+        refuses archive-duration-invalid-network env ARCHIVE_DIR=archive-final bash scripts/archive-duration.sh ../preprod
+        refuses archive-duration-path-like-directory env ARCHIVE_DIR=../archive-final bash scripts/archive-duration.sh preprod
 
         # retained-curve: a block of the stream holds the changes of one slot; outputs created and spent inside one interval cancel
         c=$w/root/preprod/archive
@@ -1520,7 +1555,7 @@ let
             esac
           done
         } >"$c/block-stats.tsv"
-        bash scripts/retained-curve.sh preprod archive
+        bash scripts/retained-curve.sh preprod
         r=$w/results/preprod/retained-points-curve.json
         jq -e --arg h "$hash_c" '
           .status == "measured" and .part == "retained-points" and .hardware == "fixture-host" and .chain_point == {slot: 25000, block_hash: $h}
@@ -1539,23 +1574,23 @@ let
         [ "$(grep -c '<polyline\|<path' "$w/assets/retained-curve-preprod.svg")" -ge 4 ]
         grep -q 'every-block' "$w/assets/retained-curve-preprod.svg"
         echo "ok   retained-curve counts each cadence with cancellation inside an interval, and plots all four"
-        refuses retained-curve-without-a-rate env UNDO_RATE_PER_S= bash scripts/retained-curve.sh preprod archive
-        refuses retained-curve-invalid-network bash scripts/retained-curve.sh ../preprod archive
+        refuses retained-curve-without-a-rate env UNDO_RATE_PER_S= bash scripts/retained-curve.sh preprod
+        refuses retained-curve-invalid-network bash scripts/retained-curve.sh ../preprod
         cp "$c/block-stats.tsv" "$w/bs.keep"; head -n 10 "$w/bs.keep" >"$c/block-stats.tsv"
-        refuses retained-curve-statistics-short-of-the-tip bash scripts/retained-curve.sh preprod archive
+        refuses retained-curve-statistics-short-of-the-tip bash scripts/retained-curve.sh preprod
         cp "$w/bs.keep" "$c/block-stats.tsv"
 
         # rollback-depth: the inverse operations of the last k blocks, from the same stream
-        ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod archive
+        ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod
         r=$w/results/preprod/address-tree-rollback.json
         jq -e --arg h "$hash_c" '
           .status == "measured" and .part == "address-tree" and .hardware == "fixture-host" and .chain_point == {slot: 25000, block_hash: $h}
           and .depth == 20 and .blocks == 20 and .created == 2 and .created_bytes == 200 and .spent == 2 and .spent_bytes_known == 100 and .spent_size_unknown == 1
           and .operations == 4 and .rollback_s == 2 and (.estimates | has("rollback_s")) and (.derivation | length > 0)' "$r" >/dev/null
         echo "ok   rollback-depth counts both sides of the inverse operations of the last blocks"
-        refuses rollback-depth-stream-shorter-than-the-depth bash scripts/rollback-depth.sh preprod archive
-        refuses rollback-depth-bad-depth env ROLLBACK_DEPTH=0 bash scripts/rollback-depth.sh preprod archive
-        refuses rollback-depth-without-a-rate env UNDO_RATE_PER_S= ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod archive
+        refuses rollback-depth-stream-shorter-than-the-depth bash scripts/rollback-depth.sh preprod
+        refuses rollback-depth-bad-depth env ROLLBACK_DEPTH=0 bash scripts/rollback-depth.sh preprod
+        refuses rollback-depth-without-a-rate env UNDO_RATE_PER_S= ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod
 
         # fits: component sums against the measuring host and named sizes
         p=$w/results/preprod
