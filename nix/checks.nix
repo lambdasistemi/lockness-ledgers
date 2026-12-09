@@ -1063,6 +1063,7 @@ let
         # a stand-in of archive-scan: the answer of each subcommand, or a failure
         sub=$1
         shift
+        [ -z "$FAKE_MARKER" ] || touch "$FAKE_MARKER"
         [ "$FAKE_MODE" != fail ] || exit 3
         while [ $# -gt 0 ]; do
           case $1 in
@@ -1126,18 +1127,29 @@ let
         refuses archive-scan-another-window env WINDOW_START_SLOT=999 bash scripts/archive-scan.sh preprod
         env -u POLICY -u WINDOW_START_SLOT bash scripts/archive-scan.sh preprod
         echo "ok   a rerun takes the policy and the window from the recorded launch"
-        # the free space after the scanner has exited decides whether anything is published
+        # the free space is read in bytes: before the scan a volume below the floor by half a GiB
+        # does not pass as 30 GiB, and the scanner is not started; after the scan a volume that fell
+        # below the floor publishes nothing, the scanner having run
         mkdir -p "$w/dfbin"
         cat >"$w/dfbin/df" <<'FAKEDF'
         #!${pkgs.bash}/bin/bash
-        n=$(cat "$DF_COUNT" 2>/dev/null || echo 0)
-        echo $((n + 1)) >"$DF_COUNT"
         echo Avail
-        if [ "$n" -eq 0 ]; then echo 100G; else echo 5G; fi
+        if [ -e "$FAKE_MARKER" ]; then echo "$DF_AFTER"; else echo "$DF_BEFORE"; fi
         FAKEDF
         chmod +x "$w/dfbin/df"
-        rm -f "$w/df-count"
-        refuses archive-scan-below-the-floor-after-the-scan env PATH="$w/dfbin:$PATH" DF_COUNT="$w/df-count" MIN_FREE_GB=10 bash scripts/archive-scan.sh preprod
+        gib=1073741824
+        rm -f "$w/ran"
+        refuses archive-scan-below-the-floor-after-the-scan env PATH="$w/dfbin:$PATH" FAKE_MARKER="$w/ran" DF_BEFORE=$((100 * gib)) DF_AFTER=$((5 * gib)) MIN_FREE_GB=10 bash scripts/archive-scan.sh preprod
+        [ -e "$w/ran" ] || { echo "FAIL the scanner did not run: the refusal did not come from the reading after it" >&2; exit 1; }
+        echo "ok   the scanner ran and the reading after it refused the publication"
+        rm -f "$w/ran"
+        refuses archive-scan-half-a-gib-below-the-floor env PATH="$w/dfbin:$PATH" FAKE_MARKER="$w/ran" DF_BEFORE=$((30 * gib - gib / 2)) DF_AFTER=$((100 * gib)) MIN_FREE_GB=30 bash scripts/archive-scan.sh preprod
+        [ ! -e "$w/ran" ] || { echo "FAIL the scanner started below the floor" >&2; exit 1; }
+        echo "ok   29.5 GiB do not pass a floor of 30 GiB and the scanner is not started"
+        rm -f "$w/ran"
+        env PATH="$w/dfbin:$PATH" FAKE_MARKER="$w/ran" DF_BEFORE=$((30 * gib)) DF_AFTER=$((30 * gib)) MIN_FREE_GB=30 bash scripts/archive-scan.sh preprod
+        [ -e "$w/ran" ] || { echo "FAIL the scanner did not run at the floor" >&2; exit 1; }
+        echo "ok   a volume exactly at the floor runs and publishes"
         # a run.env written by hand, as the official launches are, is relaunched as it stands
         mkdir -p "$w/hand/preprod/archive"
         printf 'start_utc=2026-12-09T00:00:00Z\nrevision=abc\ncommand=%s scan --network preprod --database %s/db --output-dir %s --policy %s --window-start-slot 100 --stop-at-tip\n' "$w/bin/scanner" "$w/hand/preprod/archive" "$w/hand/preprod/archive" "$POLICY" >"$w/hand/preprod/archive/run.env"

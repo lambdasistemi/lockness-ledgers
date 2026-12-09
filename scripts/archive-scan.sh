@@ -37,9 +37,12 @@ fi
 data=$root/$network/archive
 mkdir -p "$data"
 min_free_gb=${MIN_FREE_GB:-30}
-free_gb() { df -B1G --output=avail "$data" | tail -n 1 | tr -d ' '; }
-free=$(free_gb)
-[[ $free -ge $min_free_gb ]] || die "$free GiB are free under $data, below the floor of $min_free_gb GiB"
+floor_bytes=$((min_free_gb * 1024 * 1024 * 1024))
+# the free space in bytes: a figure rounded to whole GiB could pass a floor it is below
+free_bytes() { df -B1 --output=avail "$data" | tail -n 1 | tr -d ' '; }
+free=$(free_bytes)
+[[ $free =~ ^[0-9]+$ ]] || die "the free space under $data cannot be read"
+(( free >= floor_bytes )) || die "$free bytes are free under $data, below the floor of $floor_bytes bytes ($min_free_gb GiB)"
 hardware=$(hardware_id)
 
 runenv=$data/run.env
@@ -75,8 +78,9 @@ fi
 
 "${argv[@]}" >/dev/null || die "the scanner failed"
 
-free=$(free_gb)
-[[ $free -ge $min_free_gb ]] || die "$free GiB are free under $data after the scan, below the floor of $min_free_gb GiB: nothing is published"
+free=$(free_bytes)
+[[ $free =~ ^[0-9]+$ ]] || die "the free space under $data after the scan cannot be read: nothing is published"
+(( free >= floor_bytes )) || die "$free bytes are free under $data after the scan, below the floor of $floor_bytes bytes ($min_free_gb GiB): nothing is published"
 
 summary=$data/scan-summary.json
 [[ -s $summary ]] || die "the scanner left no summary"
