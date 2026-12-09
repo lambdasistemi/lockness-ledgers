@@ -5,9 +5,9 @@
 - ignore:
     name: "Avoid lambda"
     within:
-      - Lockness.Ledgers.Archive.Scan.withArchiveHandle
-      - Lockness.Ledgers.Archive.Fetch.archiveReader
-      - Lockness.Ledgers.Archive.Fetch.withArchiveReader
+      - Lockness.Services.Archive.Scan.withArchiveHandle
+      - Lockness.Services.Archive.Fetch.archiveReader
+      - Lockness.Services.Archive.Fetch.withArchiveReader
       - Test.FetchSpec
       - Test.LineageSpec
 # The tests state a predicate the way the failure message reads it.

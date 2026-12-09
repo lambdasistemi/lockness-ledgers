@@ -30,17 +30,17 @@ import Data.Maybe (fromMaybe)
 import Data.Word (Word64)
 import Database.KV.Cursor (Entry (..), firstEntry, nextEntry)
 import Database.KV.Transaction (GCompare, KV, Transaction, iterating)
-import Lockness.Ledgers.Archive.Columns (ArchiveTx, Cols (..))
-import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
-import Lockness.Ledgers.Archive.Node
+import Lockness.Services.Archive.Columns (ArchiveTx, Cols (..))
+import Lockness.Services.Archive.Extract (extractBlockFacts)
+import Lockness.Services.Archive.Node
     ( NodeConnection (..)
     , NodeRefusal (..)
     )
-import Lockness.Ledgers.Archive.Scan
+import Lockness.Services.Archive.Scan
     ( ArchiveHandle (..)
     , withArchiveHandle
     )
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Types
 import System.Directory
     ( createDirectory
     , getTemporaryDirectory

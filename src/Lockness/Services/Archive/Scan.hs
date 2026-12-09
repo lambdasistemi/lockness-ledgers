@@ -1,7 +1,7 @@
 {-# LANGUAGE RankNTypes #-}
 
 {- |
-Module      : Lockness.Ledgers.Archive.Scan
+Module      : Lockness.Services.Archive.Scan
 Description : Follow a network and keep the archive database
 License     : Apache-2.0
 
@@ -10,7 +10,7 @@ block to the archive database inside one transaction, together with
 the engine's rollback log. Rollbacks go through the log; the change
 stream and statistics files are cut back with them.
 -}
-module Lockness.Ledgers.Archive.Scan
+module Lockness.Services.Archive.Scan
     ( -- * Running a scan
       ScanConfig (..)
     , StartPoint (..)
@@ -114,7 +114,7 @@ import Foreign.C.Types (CInt (..))
 import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekByteOff)
-import Lockness.Ledgers.Archive.Columns
+import Lockness.Services.Archive.Columns
     ( ArchiveTx
     , AssetTxKey (..)
     , BlockRow (..)
@@ -125,8 +125,8 @@ import Lockness.Ledgers.Archive.Columns
     , TxLocation (..)
     , withArchiveMeta
     )
-import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
-import Lockness.Ledgers.Archive.Stream
+import Lockness.Services.Archive.Extract (extractBlockFacts)
+import Lockness.Services.Archive.Stream
     ( Streams
     , appendBlock
     , changeStreamPath
@@ -136,7 +136,7 @@ import Lockness.Ledgers.Archive.Stream
     , truncateFiles
     , truncateStreams
     )
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Types
 import Ouroboros.Consensus.HardFork.Combinator.AcrossEras
     ( OneEraHash (..)
     )

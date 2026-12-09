@@ -3,7 +3,7 @@
 {-# LANGUAGE TypeFamilies #-}
 
 {- |
-Module      : Lockness.Ledgers.Archive.Extract
+Module      : Lockness.Services.Archive.Extract
 Description : One consensus block to the facts it carries
 License     : Apache-2.0
 
@@ -12,7 +12,7 @@ Byron epoch boundary block, and for each transaction its identifier,
 position, validity, inputs, collateral, outputs (with address, encoded
 size and assets), mint field and the bytes the block carries.
 -}
-module Lockness.Ledgers.Archive.Extract
+module Lockness.Services.Archive.Extract
     ( extractBlockFacts
     ) where
 
@@ -94,15 +94,15 @@ import Data.Foldable (toList)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
 import Lens.Micro ((^.))
-import Lockness.Ledgers.Archive.Node (blockPointOf)
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Node (blockPointOf)
+import Lockness.Services.Archive.Types
     ( AssetId (..)
     , BlockFacts (..)
     , OutputFact (..)
     , OutputRef (..)
     , TxFact (..)
     )
-import Lockness.Ledgers.Archive.Types qualified as Types
+import Lockness.Services.Archive.Types qualified as Types
 import Ouroboros.Consensus.Block.Abstract (blockToIsEBB)
 import Ouroboros.Consensus.Block.EBB (IsEBB (..))
 import Ouroboros.Consensus.Byron.Ledger (ByronBlock (..))

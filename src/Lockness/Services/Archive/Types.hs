@@ -1,5 +1,5 @@
 {- |
-Module      : Lockness.Ledgers.Archive.Types
+Module      : Lockness.Services.Archive.Types
 Description : Identifiers and block facts shared by the scanner
 License     : Apache-2.0
 
@@ -8,7 +8,7 @@ transaction identifiers, output references, block points, and the
 facts one block carries (its transactions, the outputs they create and
 the outputs they consume).
 -}
-module Lockness.Ledgers.Archive.Types
+module Lockness.Services.Archive.Types
     ( -- * Identifiers
       TxId (..)
     , OutputRef (..)

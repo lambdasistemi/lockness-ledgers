@@ -2,7 +2,7 @@
 {-# LANGUAGE RankNTypes #-}
 
 {- |
-Module      : Lockness.Ledgers.Archive.Fetch
+Module      : Lockness.Services.Archive.Fetch
 Description : A transaction by its identifier, through the index and the node
 License     : Apache-2.0
 
@@ -13,7 +13,7 @@ the next one; the transaction is then taken from that block at its
 recorded position. A block or a position that is not the one the index
 recorded is refused.
 -}
-module Lockness.Ledgers.Archive.Fetch
+module Lockness.Services.Archive.Fetch
     ( -- * Reading the archive
       ArchiveReader (..)
     , archiveReader
@@ -35,7 +35,7 @@ import Data.Word (Word64)
 import Database.KV.Cursor (Entry (..), lastEntry, nextEntry, seekKey)
 import Database.KV.Transaction (RunTransaction (..), iterating, query)
 import GHC.Clock (getMonotonicTime)
-import Lockness.Ledgers.Archive.Columns
+import Lockness.Services.Archive.Columns
     ( ArchiveTx
     , AssetTxKey (..)
     , BlockRow (..)
@@ -43,12 +43,12 @@ import Lockness.Ledgers.Archive.Columns
     , TxLocation (..)
     , withArchive
     )
-import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
-import Lockness.Ledgers.Archive.Node
+import Lockness.Services.Archive.Extract (extractBlockFacts)
+import Lockness.Services.Archive.Node
     ( NodeConnection (..)
     , NodeRefusal
     )
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Types
     ( BlockFacts (..)
     , BlockPoint (..)
     , OutputRef

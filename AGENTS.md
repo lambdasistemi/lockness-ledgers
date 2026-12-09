@@ -1,4 +1,4 @@
-# Working in lockness-ledgers
+# Working in lockness-services
 
 Read README.md and .specify/memory/constitution.md before proposing changes.
 

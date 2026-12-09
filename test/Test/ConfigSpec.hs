@@ -10,8 +10,8 @@ import Control.Monad (forM_, (>=>))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import Data.Set qualified as Set
-import Lockness.Ledgers.Archive.Scan
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Scan
+import Lockness.Services.Archive.Types
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import Test.Archive (applyBlocks, fixtureBlocks, withTempDirectory)

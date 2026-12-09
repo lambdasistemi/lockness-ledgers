@@ -3,7 +3,7 @@
 {-# LANGUAGE RankNTypes #-}
 
 {- |
-Module      : Lockness.Ledgers.Archive.Columns
+Module      : Lockness.Services.Archive.Columns
 Description : Column families and byte codecs of the archive database
 License     : Apache-2.0
 
@@ -21,7 +21,7 @@ The database of the scanner, as typed columns over @kv-transactions@:
 Keys that order by slot carry it big-endian, so byte order is chain
 order.
 -}
-module Lockness.Ledgers.Archive.Columns
+module Lockness.Services.Archive.Columns
     ( -- * Columns
       Cols (..)
     , ArchiveTx
@@ -105,7 +105,7 @@ import Database.KV.Transaction
     )
 import Database.RocksDB (Config (..), withDBCF)
 import Database.RocksDB qualified as RocksDB
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Types
     ( BlockPoint (..)
     , OutputRef (..)
     , Predecessor (..)

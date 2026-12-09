@@ -14,8 +14,8 @@ import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Word (Word64)
-import Lockness.Ledgers.Archive.Stream
-import Lockness.Ledgers.Archive.Types
+import Lockness.Services.Archive.Stream
+import Lockness.Services.Archive.Types
 import System.FilePath ((</>))
 import Test.Archive
 import Test.Fixtures

@@ -1,6 +1,6 @@
 # Sizing of the version-one ledger provider
 
-Issue: https://github.com/lambdasistemi/lockness-ledgers/issues/1
+Issue: https://github.com/lambdasistemi/lockness-services/issues/1
 
 ## User story
 
