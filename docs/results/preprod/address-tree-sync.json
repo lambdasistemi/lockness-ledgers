@@ -34,7 +34,7 @@
   "raw": [
     {
       "file": "address-tree-run.env",
-      "sha256": "fb11f8d55adc7dd71ad822a6d0acf5036fe460be4f159626941a20bf9d298e3f"
+      "sha256": "dad07b1ad52708d07b64337dfa41195e3d550c81f31406565f8d7935a7945351"
     },
     {
       "file": "address-tree-samples.tsv",
@@ -46,7 +46,7 @@
     },
     {
       "file": "address-tree-samples-restart.tsv",
-      "sha256": "37dbab4beddc58a4b1cdcd60ec7b128d0dd3d924384719895b5e994d64aa5a0e"
+      "sha256": "aaef29412aeb88c0b49b4e3a980260ff14348ba573f2acc8b5d613494dc60538"
     },
     {
       "file": "address-tree-merkle-roots.raw",
