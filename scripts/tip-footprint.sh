@@ -6,7 +6,7 @@
 #
 # A service whose /ready answers ready: true yields status measured: the size of
 # its database directory, the resident memory of the recorded service process
-# (its pid and start time must match run.env), and the number of UTxO changes it
+# (its pid and start time must match run.env: the restart's, when the run record names one), and the number of UTxO changes it
 # reports. All of them are read between two reads of the block the service last
 # processed; when that block differs the reads are repeated (TIP_ATTEMPTS, default
 # 5) and, if it never holds still, no result is written. The chain point of the
@@ -43,6 +43,15 @@ else
   [[ -d $base/db ]] || die "no database directory at $base/db"
   pid=$(sed -n 's/^pid=//p' "$base/run.env")
   started=$(sed -n 's/^proc_start=//p' "$base/run.env")
+  which=first
+  # a run that was stopped and started again is served by the process its run record names as the restart
+  restart_pid=$(sed -n 's/^restart_pid=\([0-9][0-9]*\).*/\1/p' "$base/run.env" | head -n 1)
+  restart_started=$(sed -n 's/.*restart_proc_start=\([0-9][0-9]*\).*/\1/p' "$base/run.env" | head -n 1)
+  if [[ -n $restart_pid && -n $restart_started ]]; then
+    pid=$restart_pid
+    started=$restart_started
+    which=restart
+  fi
   [[ $pid =~ ^[0-9]+$ && $started =~ ^[0-9]+$ ]] || die "$base/run.env records no process"
   attempts=${TIP_ATTEMPTS:-5}
   stable=0
@@ -63,9 +72,9 @@ else
   [[ $stable == 1 ]] || die "the tip moved during each of $attempts attempts; no footprint recorded"
   [[ $rss_kb =~ ^[0-9]+$ && $hwm_kb =~ ^[0-9]+$ ]] || die "process $pid reports no resident memory"
   result=$(jq -n --arg network "$network" --arg hardware "$hardware" --argjson point "$before" \
-    --argjson db "$db_bytes" --argjson rss "$rss_kb" --argjson hwm "$hwm_kb" --argjson pid "$pid" --argjson metrics "$metrics" '
+    --argjson db "$db_bytes" --argjson rss "$rss_kb" --argjson hwm "$hwm_kb" --argjson pid "$pid" --argjson started "$started" --arg which "$which" --argjson metrics "$metrics" '
     {recipe: "tip-footprint \($network)", network: $network, part: "address-tree", status: "measured",
-     chain_point: $point, hardware: $hardware, db_bytes: $db, rss_kb: $rss, hwm_kb: $hwm, process_id: $pid}
+     chain_point: $point, hardware: $hardware, db_bytes: $db, rss_kb: $rss, hwm_kb: $hwm, process_id: $pid, process: {which: $which, pid: $pid, proc_start: $started}}
     + (if ($metrics.utxoChangesCount | type) == "number" then {utxo_changes_count: $metrics.utxoChangesCount} else {} end)')
 fi
 

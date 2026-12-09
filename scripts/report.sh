@@ -198,7 +198,13 @@ $host[0].hardware as $hw
               elif $reason != null then {text: "pending (\($reason | escape))"}
               else {err: "field absent and no pending reason for \($ck)"} end
           end)} ] as $cells
-| ($invalid + $pending_errors + [$cells[] | .cell.err | select(. != null)]) as $errors
+| ([ $net_list[] as $net
+     | $res["\($net)/retained-points-curve.json"] as $cv
+     | select($cv != null)
+     | select(($cv.intervals | any(.retained_points == null or .leaves_per_point == null or .storage_bytes_per_day == null or .latency_s["1"] == null or .latency_s["10"] == null or .latency_s["100"] == null)))
+     | select(($cv.pending_reason // $pend["\($net)/retained-points"]) == null)
+     | "\($net)/retained-points-curve.json: a value is missing and neither the result nor pending.json gives a reason" ]) as $curve_errors
+| ($invalid + $pending_errors + $curve_errors + [$cells[] | .cell.err | select(. != null)]) as $errors
 | if ($errors | length) > 0 then {errors: $errors}
   else
     {errors: [],
@@ -221,7 +227,11 @@ $host[0].hardware as $hw
                          (if $pend["\($net)/retained-points"] != null then "pending (\($pend["\($net)/retained-points"] | escape))" else "pending (no curve and no reason)" end)
                        else
                          ([ "| Sampling interval | Retained points | Changed leaves per retained point | Storage per day | Read latency 1 interval back | 10 intervals back | 100 intervals back |", "|---|---|---|---|---|---|---|" ]
-                          + [ $cv.intervals[] | "| \(.name | interval_label) | \(.retained_points) | \(.leaves_per_point | f2) | estimate: \(.storage_bytes_per_day | bytes) ([derivation](#derivation-\($fn))) [^\($fn)] | estimate: \(.latency_s["1"] | latency) | estimate: \(.latency_s["10"] | latency) | estimate: \(.latency_s["100"] | latency) |" ]
+                          + [ $cv.intervals[]
+                              | ($cv.pending_reason // $pend["\($net)/retained-points"] // "no value") as $why
+                              | "pending (\($why | escape))" as $none
+                              | def shown(f): if . == null then $none else f end;
+                                "| \(.name | interval_label) | \(.retained_points | shown(tostring)) | \(.leaves_per_point | shown(f2)) | \(.storage_bytes_per_day | shown("estimate: \(bytes) ([derivation](#derivation-\($fn))) [^\($fn)]")) | \(.latency_s["1"] | shown("estimate: \(latency)")) | \(.latency_s["10"] | shown("estimate: \(latency)")) | \(.latency_s["100"] | shown("estimate: \(latency)")) |" ]
                           + [ "", point_note($fn; $cv; $hid; $hw) ]) | join("\n")
                        end)} ] | from_entries)
        + ([ $net_list[] as $net
@@ -233,7 +243,7 @@ $host[0].hardware as $hw
                          ([ "| Configuration | Retention | Disk | Memory | " + ([$ft.targets[].name] | join(" | ")) + " |", "|" + ([range(0; 4 + ($ft.targets | length))] | map("---") | join("|")) + "|" ]
                           + [ $ft.configurations[]
                               | . as $c
-                              | "| \($c.components | join(" + ")) | \(if $c.retention.interval == "none" then "none" else "\($c.retention.interval | interval_label), \($c.retention.days) days" end) | \(if $c.disk_bytes != null then ($c.disk_bytes | bytes) else "not established: \(($c.disk_missing // []) | join(", ")) not measured" end) | \(if $c.memory_bytes != null then ($c.memory_bytes | bytes) else "not established: \(($c.memory_missing // []) | join(", ")) not measured" end) | " + ([$c.verdicts[] | "disk \(.disk); memory \(.memory // "-")"] | join(" | ")) + " |" ])
+                              | "| \($c.components | join(" + ")) | \(if $c.retention.interval == "none" then "none" else "\($c.retention.interval | interval_label), \($c.retention.days) days" end) | \(if $c.disk_bytes != null then ($c.disk_bytes | bytes) elif ($c.disk_missing // []) | length > 0 then "not established: \(($c.disk_missing // []) | join(", ")) not measured" else "pending (\($ft.pending_reason // $pend["\($net)/fits"] // "no value" | escape))" end) | \(if $c.memory_bytes != null then ($c.memory_bytes | bytes) elif ($c.memory_missing // []) | length > 0 then "not established: \(($c.memory_missing // []) | join(", ")) not measured" else "pending (\($ft.pending_reason // $pend["\($net)/fits"] // "no value" | escape))" end) | " + ([$c.verdicts[] | "disk \(.disk); memory \(.memory // "-")"] | join(" | ")) + " |" ])
                          | join("\n")
                        end)} ] | from_entries)
        + ([ $net_list[] as $net

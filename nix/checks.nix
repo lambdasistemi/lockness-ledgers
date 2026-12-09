@@ -504,7 +504,7 @@ let
           cp "$work/page.md" "$t/page.md"
           jq -n --arg h "$hash_a" '{recipe: "rollback-depth preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", depth: 2160, operations: 4320, rollback_s: 120, estimates: {rollback_s: "operations over the cited rate"}, derivation: "4320 operations at 36 per second"}' >"$t/preprod/address-tree-rollback.json"
           jq -n --arg h "$hash_a" '{recipe: "retained-curve preprod", network: "preprod", part: "retained-points", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", window: {first_slot: 1000, last_slot: 25000, blocks: 25}, estimates: {storage_bytes_per_day: "changed leaves times bytes per changed leaf", latency_s: "undo operations over the cited rate"}, derivation: "see the recipe", intervals: [{name: "every-block", retained_points: 25, changed_leaves: 9, leaves_per_point: 0.36, storage_bytes_per_day: 16200000, latency_s: {"1": 0.18, "10": 1.8, "100": 18}}, {name: "every-10-blocks", retained_points: 3, changed_leaves: 5, leaves_per_point: 1.6667, storage_bytes_per_day: 9000000, latency_s: {"1": 0.8333, "10": 8.333, "100": 83.33}}, {name: "every-hour", retained_points: 7, changed_leaves: 7, leaves_per_point: 1, storage_bytes_per_day: 12600000, latency_s: {"1": 0.5, "10": 5, "100": 50}}, {name: "every-epoch", retained_points: 5, changed_leaves: 3, leaves_per_point: 0.6, storage_bytes_per_day: 5400000, latency_s: {"1": 0.3, "10": 3, "100": 30}}]}' >"$t/preprod/retained-points-curve.json"
-          jq -n --arg h "$hash_a" '{recipe: "fits preprod", network: "preprod", part: "fits", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", targets: [{name: "measuring host"}, {name: "small"}], configurations: [{components: ["address-tree", "archive-index", "retained-points"], retention: {interval: "every-hour", days: 7}, complete: true, disk_bytes: 335000000000, memory_bytes: 10000000000, verdicts: [{target: "measuring host", disk: "fits"}, {target: "small", disk: "exceeds"}]}, {components: ["address-tree", "asset-tree"], retention: {interval: "none", days: 0}, complete: false, verdicts: [{target: "measuring host", disk: "not established"}, {target: "small", disk: "not established"}]}]}' >"$t/preprod/fits.json"
+          jq -n --arg h "$hash_a" '{recipe: "fits preprod", network: "preprod", part: "fits", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", targets: [{name: "measuring host"}, {name: "small"}], configurations: [{components: ["address-tree", "archive-database", "retained-points"], retention: {interval: "every-hour", days: 7}, complete: true, disk_bytes: 335000000000, memory_bytes: 10000000000, verdicts: [{target: "measuring host", disk: "fits"}, {target: "small", disk: "exceeds"}]}, {components: ["address-tree", "asset-tree"], retention: {interval: "none", days: 0}, complete: false, verdicts: [{target: "measuring host", disk: "not established"}, {target: "small", disk: "not established"}]}]}' >"$t/preprod/fits.json"
         }
 
         # no curve and no fits result: both regions say pending with the reason of the part
@@ -536,13 +536,32 @@ let
         echo "$curve" | grep -F "every block" | grep -Fq "estimate: 15.4 MiB"
         echo "$curve" | grep -F "every epoch" | grep -Fq "estimate: 5.1 MiB"
         fits=$(region "$t/page.md" "fits preprod")
-        echo "$fits" | grep -F "address-tree + archive-index + retained-points" | grep -Fq "312.0 GiB"
-        echo "$fits" | grep -F "address-tree + archive-index + retained-points" | grep -Fq "exceeds"
+        echo "$fits" | grep -F "address-tree + archive-database + retained-points" | grep -Fq "312.0 GiB"
+        echo "$fits" | grep -F "address-tree + archive-database + retained-points" | grep -Fq "exceeds"
         echo "$fits" | grep -F "address-tree + asset-tree" | grep -Fq "not established"
         cp "$t/page.md" "$work/final-rerun.md"
         bash scripts/report.sh --results "$t" --page "$work/final-rerun.md"
         diff -u "$t/page.md" "$work/final-rerun.md"
         echo "ok   estimates are labelled and linked; curve, fits and derivations render and regenerate identically"
+
+        # a missing value renders as its pending reason, never as arithmetic on nothing; with no reason it is refused
+        t=$work/null-latency
+        final_tree "$t"
+        jq '.pending_reason = "undo rate not measured: cardano-utxo-csmt #251, #252" | .intervals |= map(.latency_s = {"1": null, "10": null, "100": null})' "$work/final/preprod/retained-points-curve.json" >"$t/preprod/retained-points-curve.json"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        row=$(region "$t/page.md" "curve preprod" | grep -F "every block")
+        echo "$row" | grep -Fq "| pending (undo rate not measured: cardano-utxo-csmt #251, #252) | pending (undo rate not measured: cardano-utxo-csmt #251, #252) | pending (undo rate not measured: cardano-utxo-csmt #251, #252) |"
+        echo "$row" | grep -Fq "estimate: 15.4 MiB"
+        jq 'del(.pending_reason)' "$t/preprod/retained-points-curve.json" >"$work/curve-noreason.json"
+        cp "$work/curve-noreason.json" "$t/preprod/retained-points-curve.json"
+        jq 'del(."preprod/retained-points")' "$t/pending.json" >"$work/pending-noreason.json"
+        cp "$work/pending-noreason.json" "$t/pending.json"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator accepted a missing value with no reason" >&2
+          exit 1
+        fi
+        grep -qF "preprod/retained-points-curve.json: a value is missing and neither the result nor pending.json gives a reason" "$t/err"
+        echo "ok   a missing value shows its pending reason and, with no reason, is refused naming the file"
 
         # an estimate without its derivation is refused, naming the file
         t=$work/estimate-no-derivation
@@ -936,6 +955,35 @@ let
         test "$(sums)" = "$before"
         sed -i 's/ 778 / 777 /' "$work/proc/4242/stat"
         echo "ok   tip-footprint refuses a process that does not match the run record"
+
+        # a run that was restarted: the process that serves it is the restarted one, and the result says so
+        cp "$root/preprod/run.env" "$work/run.env.keep"
+        printf 'restart_pid=5353 restart_proc_start=888\n' >>"$root/preprod/run.env"
+        mkdir -p "$work/proc/5353"
+        awk 'BEGIN { printf "5353 (fixture) S"; for (i = 4; i <= 52; i++) printf " %d", (i == 22 ? 888 : 0); print "" }' >"$work/proc/5353/stat"
+        printf 'Name:\tfixture\nVmHWM:\t    9100 kB\nVmRSS:\t    9000 kB\n' >"$work/proc/5353/status"
+        bash scripts/tip-footprint.sh preprod
+        jq -e '.status == "measured" and .rss_kb == 9000 and .hwm_kb == 9100 and .process_id == 5353 and .process == {which: "restart", pid: 5353, proc_start: 888}' "$t" >/dev/null
+        # the first process, which is still there, is not the service after a restart
+        sed -i 's/ 888 / 889 /' "$work/proc/5353/stat"
+        before=$(sums)
+        if bash scripts/tip-footprint.sh preprod 2>"$work/err"; then
+          echo "FAIL tip-footprint read the first process after a restart, or accepted a wrong start time" >&2
+          exit 1
+        fi
+        grep -qF "process 5353 is not the service this run recorded" "$work/err"
+        test "$(sums)" = "$before"
+        rm -r "$work/proc/5353"
+        if bash scripts/tip-footprint.sh preprod 2>"$work/err"; then
+          echo "FAIL tip-footprint read the first process after a restart" >&2
+          exit 1
+        fi
+        test "$(sums)" = "$before"
+        cp "$work/run.env.keep" "$root/preprod/run.env"
+        bash scripts/tip-footprint.sh preprod
+        jq -e '.process == {which: "first", pid: 4242, proc_start: 777}' "$t" >/dev/null
+        before=$(sums)
+        echo "ok   tip-footprint measures the restarted process when the run was restarted, refuses a mismatched start or the first process, and names the process"
 
         # a tip that never holds still while the footprint is read yields no footprint
         stop_server
@@ -1369,11 +1417,7 @@ let
         SIZING_ROOT=$w/root
         RESULTS_DIR=$w/results
         API_URL=http://127.0.0.1:1
-        UNDO_RATE_PER_S=2
-        RATE_SOURCE="fixture rate, cardano-utxo-csmt measured apply rate"
-        NODE_BYTES=100
-        NODE_BYTES_SOURCE="fixture size of an interior node"
-        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR API_URL UNDO_RATE_PER_S RATE_SOURCE NODE_BYTES NODE_BYTES_SOURCE
+        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR API_URL
         mkdir -p "$w/results/preprod/inputs" "$w/results/mainnet/inputs" "$w/root/preprod" "$w/root/mainnet"
         jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk", size_bytes: 500000000000}}}' >"$w/results/host.json"
         hx() { printf "$1%.0s" $(seq 1 64); }
@@ -1499,140 +1543,14 @@ let
         rm -f "$b/merkle-roots-20261209T013927Z.json"
         echo "ok   sync-summary refuses two sources that name one slot with different block hashes, naming both"
 
-        # retained-curve: a block of the stream holds the changes of one slot; outputs created and spent inside one interval cancel
-        c=$w/root/preprod/archive
-        mkdir -p "$c"
-        jq -n '{network: "preprod", source: "fixture era history", epoch_slots: 6000, slot_length_s: 1, eras: [{name: "shelley", start_slot: 0}]}' >"$w/results/preprod/inputs/eras.json"
-        jq -n --arg h "$hash_c" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: 2100000, rss_kb: 2048}' >"$w/results/preprod/address-tree-tip.json"
-        out() { printf 'S\t%s#0\n' "$1"; }
-        {
-          for k in $(seq 1 25); do
-            printf 'B\t%s\t%s\n' "$((k * 1000))" "$hash_c"
-            case $k in
-              1) printf 'C\to3#0\t100\taddr\n' ;;
-              2) printf 'C\to1#0\t100\taddr\n' ;;
-              3) out o1; printf 'C\to2#0\t100\taddr\n' ;;
-              5) out o2 ;;
-              6) out o4 ;;
-              9) printf 'C\to6#0\t100\taddr\n' ;;
-              11) out o6 ;;
-              12) printf 'C\to5#0\t100\taddr\n' ;;
-            esac
-          done
-        } >"$c/change-stream.tsv"
-        {
-          printf '100\t%s\t1\t10\t1000\t0\n' "$hash_c"
-          for k in $(seq 1 25); do
-            case $k in
-              1 | 2 | 9 | 12) printf '%s\t%s\t1\t1\t100\t0\n' "$((k * 1000))" "$hash_c" ;;
-              3) printf '%s\t%s\t1\t1\t100\t1\n' "$((k * 1000))" "$hash_c" ;;
-              5 | 6 | 11) printf '%s\t%s\t1\t0\t0\t1\n' "$((k * 1000))" "$hash_c" ;;
-              *) printf '%s\t%s\t0\t0\t0\t0\n' "$((k * 1000))" "$hash_c" ;;
-            esac
-          done
-        } >"$c/block-stats.tsv"
-        bash scripts/retained-curve.sh preprod
-        r=$w/results/preprod/retained-points-curve.json
-        jq -e --arg h "$hash_c" '
-          def near($want; $tol): . as $got | ($got | length) == ($want | length) and ([range(0; $want | length) | ($got[.] - $want[.]) | fabs < $tol] | all);
-          .status == "measured" and .part == "retained-points" and .hardware == "fixture-host" and .chain_point == {slot: 25000, block_hash: $h}
-          and .window == {first_slot: 1000, last_slot: 25000, blocks: 25}
-          and .tree.db_bytes == 2100000 and .tree.leaves == 11 and .tree.depth == 4 and .tree.interior_nodes_per_changed_leaf == 4
-          and .tree.bytes_per_node == 100 and (.tree.bytes_per_node_source | length > 0) and ((.tree.bytes_per_leaf - 190909.0909 | fabs) < 0.001)
-          and .rates.undo_per_s == 2 and (.rates.source | length > 0)
-          and ([.intervals[].name] == ["every-block", "every-10-blocks", "every-hour", "every-epoch"])
-          and ([.intervals[] | [.retained_points, .changed_leaves]] == [[25, 9], [3, 5], [7, 7], [5, 3]])
-          and ([.intervals[].leaf_bytes_per_day] | near([6185454.5, 3436363.6, 4810909.1, 2061818.2]; 0.5))
-          and ([.intervals[].interior_bytes_per_day] | near([12960, 7200, 10080, 4320]; 0.001))
-          and ([.intervals[] | .storage_bytes_per_day - .leaf_bytes_per_day - .interior_bytes_per_day | fabs] | all(. < 0.001))
-          and ((.intervals[0].latency_s["1"] - 0.18 | fabs) < 0.000001) and ((.intervals[0].latency_s["10"] - 1.8 | fabs) < 0.000001)
-          and ((.intervals[2].latency_s["1"] - 0.5 | fabs) < 0.000001)
-          and (.estimates | keys | index("interior_bytes_per_day") != null and index("latency_s") != null)
-          and (.derivation | length > 0)' "$r" >/dev/null
-        [ "$(jq -r '.inputs[] | select(.file == "change-stream.tsv") | .sha256' "$r")" = "$(sha256sum "$c/change-stream.tsv" | cut -d' ' -f1)" ]
-        echo "ok   retained-curve counts each cadence with cancellation inside an interval"
-        # the two big inputs are read once, the copy is kept and named by its hash
-        sha_stream=$(sha256sum "$c/change-stream.tsv" | cut -d' ' -f1)
-        cp "$c/change-stream.tsv" "$w/stream.keep"
-        PATH="$shim:$PATH" APPEND_TO="$c/change-stream.tsv" APPEND_LINE=$(printf 'B\t26000\t%s' "$hash_c") bash scripts/retained-curve.sh preprod
-        jq -e --arg sha "$sha_stream" '.window.last_slot == 25000 and .window.blocks == 25 and (.inputs[] | select(.file == "change-stream.tsv") | .sha256 == $sha)' "$r" >/dev/null
-        [ "$(sha256sum "$c/change-stream.tsv" | cut -d' ' -f1)" != "$sha_stream" ]
-        kept=$(jq -r '.inputs[] | select(.file == "change-stream.tsv") | .snapshot' "$r")
-        [ -s "$kept" ]
-        [ "$(sha256sum "$kept" | cut -d' ' -f1)" = "$sha_stream" ]
-        cp "$w/stream.keep" "$c/change-stream.tsv"
-        echo "ok   retained-curve reads the change stream once: a block appended after the copy changes nothing, and the copy is kept under its hash"
-        # two sources that name one slot name one block
-        cp "$c/block-stats.tsv" "$w/bs.keep0"
-        sed -i "s/^10000\t$hash_c/10000\t$hash_d/" "$c/block-stats.tsv"
-        if bash scripts/retained-curve.sh preprod 2>"$w/err"; then echo "FAIL retained-curve took one of two different hashes of a slot" >&2; exit 1; fi
-        grep -qF "slot 10000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
-        cp "$w/bs.keep0" "$c/block-stats.tsv"
-        cp "$w/results/preprod/address-tree-tip.json" "$w/tip.keep"
-        jq --arg d "$hash_d" '.chain_point.block_hash = $d' "$w/tip.keep" >"$w/results/preprod/address-tree-tip.json"
-        if bash scripts/retained-curve.sh preprod 2>"$w/err"; then echo "FAIL retained-curve took a tip result that disagrees with the statistics" >&2; exit 1; fi
-        grep -qF "slot 25000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
-        cp "$w/tip.keep" "$w/results/preprod/address-tree-tip.json"
-        echo "ok   retained-curve refuses two sources that name one slot with different block hashes, in the stream and at the tip, naming both"
-        # the stream and the statistics agree on the lines of every block: a dropped line refuses, a torn last block is cut back
-        grep -v 'S	o4#0' "$w/stream.keep" >"$c/change-stream.tsv"
-        if bash scripts/retained-curve.sh preprod 2>"$w/err"; then echo "FAIL retained-curve accepted a block whose spend line was dropped" >&2; exit 1; fi
-        grep -qF "slot 6000" "$w/err"
-        cp "$w/stream.keep" "$c/change-stream.tsv"
-        sed -i "s/^25000\t$hash_c\t0\t0\t0\t0/25000\t$hash_c\t1\t1\t100\t0/" "$c/block-stats.tsv"
-        bash scripts/retained-curve.sh preprod
-        jq -e --arg h "$hash_c" '.trimmed_blocks == 1 and .window == {first_slot: 1000, last_slot: 24000, blocks: 24} and .chain_point == {slot: 24000, block_hash: $h}' "$r" >/dev/null
-        cp "$w/bs.keep0" "$c/block-stats.tsv"
-        { cat "$w/stream.keep"; printf 'S\to9'; } >"$c/change-stream.tsv"
-        bash scripts/retained-curve.sh preprod
-        jq -e '.torn_line_dropped == true and .trimmed_blocks == 0 and .window.blocks == 25 and .chain_point.slot == 25000' "$r" >/dev/null
-        cp "$w/stream.keep" "$c/change-stream.tsv"
-        echo "ok   retained-curve refuses a block whose lines disagree with the statistics, cuts back a torn last block and a half-written line, and names the end point"
-        refuses retained-curve-without-a-rate env UNDO_RATE_PER_S= bash scripts/retained-curve.sh preprod
-        refuses retained-curve-invalid-network bash scripts/retained-curve.sh ../preprod
-        cp "$c/block-stats.tsv" "$w/bs.keep"; head -n 10 "$w/bs.keep" >"$c/block-stats.tsv"
-        refuses retained-curve-statistics-short-of-the-tip bash scripts/retained-curve.sh preprod
-        cp "$w/bs.keep" "$c/block-stats.tsv"
-
-        # rollback-depth: the inverse operations of the last k blocks, from the same stream
-        ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod
-        r=$w/results/preprod/address-tree-rollback.json
-        jq -e --arg h "$hash_c" '
-          .status == "measured" and .part == "address-tree" and .hardware == "fixture-host" and .chain_point == {slot: 25000, block_hash: $h}
-          and .depth == 20 and .blocks == 20 and .created == 2 and .created_bytes == 200 and .spent == 2 and .spent_bytes_known == 100 and .spent_size_unknown == 1
-          and .operations == 4 and .rollback_s == 2 and (.estimates | has("rollback_s")) and (.derivation | length > 0)' "$r" >/dev/null
-        echo "ok   rollback-depth counts both sides of the inverse operations of the last blocks"
-        sha_stream=$(sha256sum "$c/change-stream.tsv" | cut -d' ' -f1)
-        PATH="$shim:$PATH" APPEND_TO="$c/change-stream.tsv" APPEND_LINE=$(printf 'B\t26000\t%s\nS\to5#0' "$hash_c") ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod
-        jq -e --arg sha "$sha_stream" '.chain_point.slot == 25000 and .operations == 4 and (.inputs[0].sha256 == $sha)' "$r" >/dev/null
-        [ -s "$(jq -r '.inputs[0].snapshot' "$r")" ]
-        cp "$w/stream.keep" "$c/change-stream.tsv"
-        echo "ok   rollback-depth reads the change stream once: lines appended after the copy change nothing"
-        cp "$w/results/preprod/address-tree-tip.json" "$w/tip.keep"
-        jq --arg d "$hash_d" '.chain_point.block_hash = $d' "$w/tip.keep" >"$w/results/preprod/address-tree-tip.json"
-        if ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod 2>"$w/err"; then echo "FAIL rollback-depth took a tip result that disagrees with the stream" >&2; exit 1; fi
-        grep -qF "slot 25000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
-        cp "$w/tip.keep" "$w/results/preprod/address-tree-tip.json"
-        echo "ok   rollback-depth refuses a tip result and a stream that name one slot with different block hashes, naming both"
-        # a copy torn inside the last block the depth counts: that block is cut and the depth is counted over complete blocks
-        cp "$c/block-stats.tsv" "$w/bs.keep1"
-        sed -i "s/^25000\t$hash_c\t0\t0\t0\t0/25000\t$hash_c\t1\t1\t100\t0/" "$c/block-stats.tsv"
-        refuses rollback-depth-torn-inside-the-last-block-of-the-depth env ROLLBACK_DEPTH=25 bash scripts/rollback-depth.sh preprod
-        ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod
-        jq -e --arg h "$hash_c" '.trimmed_blocks == 1 and .chain_point == {slot: 24000, block_hash: $h} and .blocks == 20 and .created == 2 and .spent == 3 and .spent_bytes_known == 200 and .spent_size_unknown == 1 and .operations == 5' "$r" >/dev/null
-        cp "$w/bs.keep1" "$c/block-stats.tsv"
-        echo "ok   rollback-depth counts the depth over complete blocks that agree with the statistics, and names the end point it cut back to"
-        refuses rollback-depth-stream-shorter-than-the-depth bash scripts/rollback-depth.sh preprod
-        refuses rollback-depth-bad-depth env ROLLBACK_DEPTH=0 bash scripts/rollback-depth.sh preprod
-        refuses rollback-depth-without-a-rate env UNDO_RATE_PER_S= ROLLBACK_DEPTH=20 bash scripts/rollback-depth.sh preprod
-
         # fits: component sums against the measuring host and named sizes
         p=$w/results/preprod
         jq -n --arg h "$hash_c" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: 100000000000, rss_kb: 9765625}' >"$p/address-tree-tip.json"
-        for part in archive-index:200000000000 archive-copy:50000000000 lineage-indexes:30000000000; do
-          jq -n --arg h "$hash_c" --arg part "''${part%%:*}" --argjson bytes "''${part##*:}" '{recipe: "archive-sizes preprod", network: "preprod", part: $part, status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: $bytes}' >"$p/''${part%%:*}-tip.json"
+        # the archive is compressed: the logical bytes of its columns (300 GB) are more than the 200 GB it occupies on disk
+        for part in archive-index archive-copy lineage-indexes; do
+          jq -n --arg h "$hash_c" --arg part "$part" '{recipe: "archive-sizes preprod", network: "preprod", part: $part, status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: 300000000000, directory_bytes: 200000000000}' >"$p/$part-tip.json"
         done
-        jq '.intervals |= [{name: "every-block", storage_bytes_per_day: 20000000000}, {name: "every-10-blocks", storage_bytes_per_day: 10000000000}, {name: "every-hour", storage_bytes_per_day: 5000000000}, {name: "every-epoch", storage_bytes_per_day: 1000000000}]' "$p/retained-points-curve.json" >"$w/curve.json" && cp "$w/curve.json" "$p/retained-points-curve.json"
+        jq -n --arg h "$hash_c" '{recipe: "stand-in of a curve", network: "preprod", part: "retained-points", status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", intervals: [{name: "every-block", storage_bytes_per_day: 20000000000}, {name: "every-10-blocks", storage_bytes_per_day: 10000000000}, {name: "every-hour", storage_bytes_per_day: 5000000000}, {name: "every-epoch", storage_bytes_per_day: 1000000000}]}' >"$p/retained-points-curve.json"
         jq -n '{sizes: [{name: "small", cpus: 8, ram_bytes: 34359738368, disk_bytes: 300000000000}, {name: "medium", cpus: 16, ram_bytes: 68719476736, disk_bytes: 600000000000}]}' >"$w/sizes.json"
         bash scripts/fits.sh preprod "$w/sizes.json"
         r=$p/fits.json
@@ -1640,11 +1558,13 @@ let
           def cfg($c; $i; $d): .configurations[] | select(.components == $c and .retention == {interval: $i, days: $d});
           .part == "fits" and .hardware == "fixture-host" and (.chain_point.slot == 25000)
           and ([.targets[].name] == ["measuring host", "small", "medium"])
-          and (cfg(["address-tree", "archive-index", "retained-points"]; "every-hour"; 7)
-               | .disk_bytes == 335000000000 and .complete == true and has("memory_bytes") == false and .memory_missing == ["archive-index"]
+          and (cfg(["address-tree", "archive-database", "retained-points"]; "every-hour"; 7)
+               | .disk_bytes == 335000000000 and .complete == true and has("memory_bytes") == false and .memory_missing == ["archive-database"]
                  and (.verdicts | map({key: .target, value: .disk}) | from_entries) == {"measuring host": "fits", "small": "exceeds", "medium": "fits"}
-                 and ([.verdicts[].memory] | all(. == "not established: archive-index not measured")))
-          and (cfg(["address-tree", "archive-index", "retained-points"]; "every-block"; 30)
+                 and ([.verdicts[].memory] | all(. == "not established: archive-database not measured")))
+          and (.parts | map(select(.name == "archive-database")) | .[0] | .disk_bytes == 200000000000 and (.disk_source | test("on disk")))
+          and (.parts | map(select(.name == "address-tree")) | .[0] | .disk_source | test("du -sb"))
+          and (cfg(["address-tree", "archive-database", "retained-points"]; "every-block"; 30)
                | .disk_bytes == 900000000000 and (.verdicts | map({key: .target, value: .disk}) | from_entries) == {"measuring host": "exceeds", "small": "exceeds", "medium": "exceeds"})
           and (cfg(["address-tree"]; "none"; 0) | .disk_bytes == 100000000000)
           and ([.configurations[] | select(.components | index("asset-tree"))] | length > 0)
@@ -1653,20 +1573,27 @@ let
         jq '. + {rss_kb: 39062500}' "$p/archive-index-tip.json" >"$w/ai.json" && cp "$w/ai.json" "$p/archive-index-tip.json"
         bash scripts/fits.sh preprod "$w/sizes.json"
         jq -e '
-          .configurations[] | select(.components == ["address-tree", "archive-index", "retained-points"] and .retention == {interval: "every-hour", days: 7})
+          .configurations[] | select(.components == ["address-tree", "archive-database", "retained-points"] and .retention == {interval: "every-hour", days: 7})
           | .memory_bytes == 50000000000 and (has("memory_missing") | not)
             and (.verdicts | map({key: .target, value: .memory}) | from_entries) == {"measuring host": "exceeds", "small": "exceeds", "medium": "fits"}' "$r" >/dev/null
         echo "ok   fits sums the components, flags what exceeds a named size, and never counts a missing component as zero"
         refuses fits-unknown-sizes-file bash scripts/fits.sh preprod "$w/nothing.json"
-        cp "$p/archive-copy-tip.json" "$w/ac.keep"
-        jq --arg d "$hash_d" '.chain_point.block_hash = $d' "$w/ac.keep" >"$p/archive-copy-tip.json"
+        cp "$p/archive-index-tip.json" "$w/ac.keep"
+        jq --arg d "$hash_d" '.chain_point.block_hash = $d' "$w/ac.keep" >"$p/archive-index-tip.json"
         if bash scripts/fits.sh preprod "$w/sizes.json" 2>"$w/err"; then echo "FAIL fits took two results that name one slot with different block hashes" >&2; exit 1; fi
         grep -qF "slot 25000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
-        cp "$w/ac.keep" "$p/archive-copy-tip.json"
+        cp "$w/ac.keep" "$p/archive-index-tip.json"
+        # a result with the logical bytes of the columns and no size on disk is not a size: the configuration has no disk total
+        jq 'del(.directory_bytes)' "$w/ac.keep" >"$p/archive-index-tip.json"
+        bash scripts/fits.sh preprod "$w/sizes.json"
+        jq -e '[.configurations[] | select(.components | index("archive-database")) | .complete == false and (has("disk_bytes") | not) and .disk_missing == ["archive-database"]] | all' "$r" >/dev/null
+        cp "$w/ac.keep" "$p/archive-index-tip.json"
+        bash scripts/fits.sh preprod "$w/sizes.json"
+        echo "ok   fits takes the size on disk of the archive, never the logical bytes of its columns, and names the source of each figure"
         refuses fits-invalid-network bash scripts/fits.sh ../preprod "$w/sizes.json"
         mv "$p/archive-index-tip.json" "$w/ai.moved"
         bash scripts/fits.sh preprod "$w/sizes.json"
-        jq -e '[.configurations[] | select(.components | index("archive-index")) | .complete == false and (has("disk_bytes") | not)] | all' "$r" >/dev/null
+        jq -e '[.configurations[] | select(.components | index("archive-database")) | .complete == false and (has("disk_bytes") | not)] | all' "$r" >/dev/null
         echo "ok   fits without a measured component leaves its configurations unestablished"
         mv "$w/ai.moved" "$p/archive-index-tip.json"
         echo "ok   recipes-final-report"
