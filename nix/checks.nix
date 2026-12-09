@@ -1583,13 +1583,21 @@ let
           [ "$(jq -r --arg f "archive-index-$f" '.raw[] | select(.file == $f) | .sha256' "$r")" = "$(sha256sum "$a/$f" | cut -d' ' -f1)" ]
         done
         echo "ok   archive-duration publishes the time of one process from launch to summary, with its evidence"
+        # the record is read once: a row appended after the copy changes neither the time nor the recorded hash
+        sha_cont=$(sha256sum "$a/continuity.tsv" | cut -d' ' -f1)
+        cp "$a/continuity.tsv" "$w/continuity.keep"
+        PATH="$shim:$PATH" APPEND_TO="$a/continuity.tsv" APPEND_LINE=$(printf '2026-12-09T02:42:51Z\t999\t999\t1\t900') env ARCHIVE_DIR=archive-final bash scripts/archive-duration.sh preprod
+        jq -e --arg sha "$sha_cont" '.duration_s == 364 and (.raw[] | select(.file == "archive-index-continuity.tsv") | .sha256 == $sha)' "$r" >/dev/null
+        [ "$(sha256sum "$a/continuity.tsv" | cut -d' ' -f1)" != "$sha_cont" ]
+        cp "$w/continuity.keep" "$a/continuity.tsv"
+        echo "ok   archive-duration reads the continuity record once: a row appended after the copy changes nothing"
         good_continuity; sed -i 's/^\(2026-12-09T02:37:51Z\)\t100/\1\t101/' "$a/continuity.tsv"
         pending_with "a row of another pid" 'pid'
         good_continuity; sed -i 's/^\(2026-12-09T02:37:51Z\t100\)\t200/\1\t201/' "$a/continuity.tsv"
         pending_with "a row of another start time" 'start time'
-        good_continuity; sed -i '/02:36:51Z/d;/02:37:51Z/d;/02:38:51Z/d' "$a/continuity.tsv"
+        good_continuity; sed -i '/02:36:51Z/d;/02:37:51Z/d;/02:38:51Z/d;/02:39:51Z/d;/02:40:51Z/d' "$a/continuity.tsv"
         pending_with "a gap of more than five minutes" 'gap'
-        good_continuity; sed -i '/02:34:51Z/d;/02:35:51Z/d;/02:36:51Z/d;/02:37:51Z/d' "$a/continuity.tsv"
+        good_continuity; sed -i '/02:34:51Z/d;/02:35:51Z/d;/02:36:51Z/d;/02:37:51Z/d;/02:38:51Z/d;/02:39:51Z/d' "$a/continuity.tsv"
         pending_with "no observation near the launch" 'launch'
         good_continuity; touch -d '2026-12-09T02:41:51Z' "$a/scan-summary.json"
         pending_with "a summary written at the first dead observation" 'summary'
