@@ -592,6 +592,23 @@ let
         expect_cell "$t/page.md" preprod "Archive index" 1 "pending (initial-scan time published separately)"
         region "$t/page.md" "preprod" | grep -F "restore" | grep -Fq "phase times not measured"
         echo "ok   a restarted sync lists its phases as pending and stays pending; the archive scan time stays pending as published separately"
+        # the scan time of an archive is the scanner's own clock: the cell reads an exact duration, and a duration with no resolution is still refused
+        t=$work/archive-duration
+        make_tree "$t"
+        cp "$work/page.md" "$t/page.md"
+        jq -n --arg h "$hash_a" '{recipe: "archive-duration preprod", network: "preprod", part: "archive-index", status: "measured", chain_point: {slot: 900, block_hash: $h}, hardware: "fixture-host", duration_s: 15004.378, duration_h: 4.168, duration_resolution_s: 0}' >"$t/preprod/archive-index-sync.json"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" preprod "Archive index" 1 "4.2 h [^preprod-archive-index-sync]"
+        grep -Fq "[^preprod-archive-index-sync]: slot 900, block $hash_a, hardware fixture-host" "$t/page.md"
+        expect_cell "$t/page.md" preprod "Archive index" 2 "pending (fixture reason for preprod/archive-index)"
+        jq 'del(.duration_resolution_s)' "$t/preprod/archive-index-sync.json" >"$t/preprod/archive-index-sync.json.new"
+        mv "$t/preprod/archive-index-sync.json.new" "$t/preprod/archive-index-sync.json"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator showed a duration that states no resolution" >&2
+          exit 1
+        fi
+        grep -qF "field absent and no pending reason for preprod/archive-index/sync" "$t/err"
+        echo "ok   the scan time of an archive reads as the duration the scanner recorded, and a duration without a resolution is refused"
         echo "report-fixtures: all fixture cases behave as stated"
       '';
     };
@@ -1606,6 +1623,201 @@ let
         echo "ok   fits without a measured component leaves its configurations unestablished"
         mv "$w/ai.moved" "$p/archive-index-tip.json"
         echo "ok   recipes-final-report"
+        )
+        # the initial-scan time of the archive: published only for one process seen alive from its launch until after it wrote its summary
+        (
+        w=$(mktemp -d)
+        trap 'rm -rf "$w"' EXIT
+        LOCKNESS_FIXTURES=1
+        SIZING_ROOT=$w/root
+        RESULTS_DIR=$w/results
+        ARCHIVE_DIR=archive-final
+        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR ARCHIVE_DIR
+        in=$w/root/preprod/archive-final
+        r=$w/results/preprod/archive-index-sync.json
+        mkdir -p "$in" "$w/results/preprod"
+        jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk"}}}' >"$w/results/host.json"
+        hash_a=$(printf 'a%.0s' $(seq 1 64))
+        base=$(date -u -d 2026-12-09T02:00:00Z +%s)
+        ts() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+        summary_with() {  # a jq filter applied to the summary of the scan
+          jq "$1" "$in/scan-summary.json" >"$w/summary.new"
+          mv "$w/summary.new" "$in/scan-summary.json"
+        }
+        # a scan launched at base, seen every 60 s from 3 s after, that wrote its summary 10800.5 s after its own start
+        # and was seen alive until 120 s after, gone 60 s later
+        good_inputs() {
+          rm -f "$in"/*
+          printf 'scanner_pid=4242\nproc_start=777\nstart_utc=%s\nrevision=fixture\n' "$(ts $((base + 3)))" >"$in/run.env"
+          printf '%s\tfresh\n' "$(ts "$base")" >"$in/invocations.tsv"
+          jq -n --arg h "$hash_a" '{blocks: 10, finished_utc: "2026-12-09T05:00:00.750000000Z", first: {slot: 2, block_hash: $h}, invocations: 1, last: {slot: 5000, block_hash: $h}, live_outputs: 3, network: "preprod", outputs_created: 5, reached_tip: true, seconds: 10800.5, started_utc: "2026-12-09T02:00:00.250000000Z", transactions: 7}' >"$in/scan-summary.json"
+          {
+            printf 'utc\tpid\tproc_start\talive\tslot\n'
+            t=$((base + 3))
+            while [ "$t" -le $((base + 10800 + 120)) ]; do
+              printf '%s\t4242\t777\t1\t-\n' "$(ts "$t")"
+              t=$((t + 60))
+            done
+            printf '%s\t4242\t777\t0\t5000\n' "$(ts $((base + 10800 + 180)))"
+          } >"$in/continuity.tsv"
+        }
+        sums() { (cd "$w/results" && find . -type f -print0 | xargs -0 sha256sum | sort); }
+        refused() {  # <condition> <what changed>: the recipe names the condition, publishes nothing, executes nothing
+          local before
+          before=$(sums)
+          if bash scripts/archive-duration.sh preprod 2>"$w/err"; then
+            echo "FAIL archive-duration accepted $2" >&2
+            exit 1
+          fi
+          grep -qF "archive-duration: $1" "$w/err" || { echo "FAIL archive-duration refused $2 without saying '$1': $(cat "$w/err")" >&2; exit 1; }
+          [ "$(sums)" = "$before" ] || { echo "FAIL archive-duration refused $2 and still changed a result" >&2; exit 1; }
+          [ ! -e "$w/executed" ] || { echo "FAIL archive-duration executed text of $2" >&2; exit 1; }
+          echo "ok   archive-duration refuses $2"
+        }
+        cont_lines() { sed -n "$1" "$in/continuity.tsv"; }
+
+        # the positive case: the duration is the scanner's own, finished minus started, from a process seen alive throughout
+        good_inputs
+        inputs_before=$(cd "$in" && sha256sum -- * | sort)
+        bash scripts/archive-duration.sh preprod
+        jq -e --arg h "$hash_a" '
+          .recipe == "archive-duration preprod" and .network == "preprod" and .part == "archive-index" and .status == "measured"
+          and .hardware == "fixture-host" and .chain_point == {slot: 5000, block_hash: $h}
+          and .duration_s == 10800.5 and .duration_h == 3.0
+          and .duration_resolution_s == 0
+          and .started_utc == "2026-12-09T02:00:00.250000000Z" and .finished_utc == "2026-12-09T05:00:00.750000000Z"
+          and .scanner_pid == 4242 and .proc_start == 777
+          and (.raw | map(.file)) == ["archive-run.env", "archive-invocations.tsv", "archive-continuity.tsv", "archive-scan-summary.json"]' "$r" >/dev/null
+        cmp "$in/run.env" "$w/results/preprod/archive-run.env"
+        cmp "$in/invocations.tsv" "$w/results/preprod/archive-invocations.tsv"
+        cmp "$in/continuity.tsv" "$w/results/preprod/archive-continuity.tsv"
+        cmp "$in/scan-summary.json" "$w/results/preprod/archive-scan-summary.json"
+        for f in $(jq -r '.raw[].file' "$r"); do
+          [ "$(sha256sum "$w/results/preprod/$f" | cut -d' ' -f1)" = "$(jq -r --arg f "$f" '.raw[] | select(.file == $f) | .sha256' "$r")" ]
+        done
+        [ "$(find "$w/results/preprod" -type f | wc -l)" -eq 5 ]
+        [ "$(cd "$in" && sha256sum -- * | sort)" = "$inputs_before" ]
+        [ "$(jq '.observations.continuity_rows' "$r")" -eq 183 ] && [ "$(jq '.observations.alive_rows' "$r")" -eq 182 ]
+        # the same inputs give the same files
+        again=$(sums)
+        bash scripts/archive-duration.sh preprod
+        [ "$(sums)" = "$again" ]
+        echo "ok   archive-duration publishes the duration the scanner recorded, the four files it read, and nothing else"
+
+        # a gap of exactly 300 s between two rows, and a process still alive at the last row, are accepted
+        good_inputs
+        sed -i '5,8d' "$in/continuity.tsv"
+        sed -i '/\t0\t5000$/d' "$in/continuity.tsv"
+        bash scripts/archive-duration.sh preprod
+        jq -e '.observations.max_gap_s == 300 and .duration_s == 10800.5' "$r" >/dev/null
+        echo "ok   archive-duration accepts rows 300 s apart and a process still alive at the last row"
+
+        # the summary
+        good_inputs; rm "$in/scan-summary.json"
+        refused "summary: scan-summary.json is missing or is not a JSON object" "a missing summary"
+        good_inputs; printf '{' >"$in/scan-summary.json"
+        refused "summary: scan-summary.json is missing or is not a JSON object" "a summary that is not JSON"
+        good_inputs; summary_with '.reached_tip = false'
+        refused "summary: the scan did not reach the tip" "a scan that stopped short of the tip"
+        good_inputs; summary_with 'del(.reached_tip)'
+        refused "summary: the scan did not reach the tip" "a summary that does not say the tip was reached"
+        good_inputs; summary_with '.invocations = 2'; rm "$in/invocations.tsv"
+        refused "summary: invocations is not 1" "a summary of two invocations with no invocation record"
+        good_inputs; summary_with '.invocations = 2'; printf '%s\tresumed\n' "$(ts $((base + 7200)))" >>"$in/invocations.tsv"
+        refused "summary: invocations is not 1" "a summary of two invocations with a record of two"
+        good_inputs; summary_with 'del(.invocations)'
+        refused "summary: invocations is not 1" "a summary with no invocation count"
+        good_inputs; summary_with '.started_utc = "2026-12-09 02:00:00"'
+        refused "summary: started_utc is not an RFC 3339 UTC time" "a start that is not an RFC 3339 time"
+        good_inputs; summary_with '.started_utc = "2026-13-09T02:00:00Z"'
+        refused "summary: started_utc is not an RFC 3339 UTC time" "a start in the thirteenth month"
+        good_inputs; summary_with '.started_utc = "2026-02-30T02:00:00Z"'
+        refused "summary: started_utc is not an RFC 3339 UTC time" "a start on a day that does not exist"
+        good_inputs; summary_with '.finished_utc = "2026-12-09T05:00:00+01:00"'
+        refused "summary: finished_utc is not an RFC 3339 UTC time" "an end that names an offset"
+        good_inputs
+        jq --arg x "2026-12-09T02:00:00Z\$(touch $w/executed)" '.finished_utc = $x' "$in/scan-summary.json" >"$w/summary.new"
+        mv "$w/summary.new" "$in/scan-summary.json"
+        refused "summary: finished_utc is not an RFC 3339 UTC time" "an end that carries a command"
+        good_inputs; summary_with '.finished_utc = .started_utc'
+        refused "summary: finished_utc is not after started_utc" "an end equal to the start"
+        good_inputs; summary_with '.finished_utc = "2026-12-09T01:00:00Z"'
+        refused "summary: finished_utc is not after started_utc" "an end before the start"
+        good_inputs; summary_with '.seconds = 0'
+        refused "summary: seconds is not positive" "a summary of zero seconds"
+        good_inputs; summary_with 'del(.seconds)'
+        refused "summary: seconds is not positive" "a summary without seconds"
+        good_inputs; summary_with 'del(.last)'
+        refused "summary: last is not a chain point" "a summary without its last point"
+        good_inputs; summary_with '.last.block_hash = "abc"'
+        refused "summary: last is not a chain point" "a last point whose hash is not 64 hexadecimal digits"
+
+        # the invocation record
+        good_inputs; rm "$in/invocations.tsv"
+        refused "invocations: invocations.tsv is missing" "no invocation record"
+        good_inputs; : >"$in/invocations.tsv"
+        refused "invocations: invocations.tsv does not hold exactly one line" "an empty invocation record"
+        good_inputs; printf '%s\tfresh\n' "$(ts $((base + 7200)))" >>"$in/invocations.tsv"
+        refused "invocations: invocations.tsv does not hold exactly one line" "two lines in the invocation record against a summary of one"
+        good_inputs; printf '%s\tresumed\n' "$(ts "$base")" >"$in/invocations.tsv"
+        refused "invocations: the launch is not fresh" "a resumed launch"
+        good_inputs; printf '%s\tfreshly\n' "$(ts "$base")" >"$in/invocations.tsv"
+        refused "invocations: the launch is not fresh" "a launch of another kind"
+
+        # the run record
+        good_inputs; sed -i '/^scanner_pid=/d' "$in/run.env"
+        refused "run.env: scanner_pid is missing or is not an integer" "a run record without a process"
+        good_inputs; sed -i 's/^scanner_pid=.*/scanner_pid=abc/' "$in/run.env"
+        refused "run.env: scanner_pid is missing or is not an integer" "a process that is not a number"
+        good_inputs; sed -i '/^proc_start=/d' "$in/run.env"
+        refused "run.env: proc_start is missing or is not an integer" "a run record without a process start"
+        good_inputs; sed -i 's/^proc_start=.*/proc_start=7x7/' "$in/run.env"
+        refused "run.env: proc_start is missing or is not an integer" "a process start that is not a number"
+
+        # the observations of the process
+        good_inputs; rm "$in/continuity.tsv"
+        refused "continuity: continuity.tsv is missing" "no observations"
+        good_inputs; sed -i '1s/.*/utc\tpid\talive\tslot/' "$in/continuity.tsv"
+        refused "continuity: the header is not utc, pid, proc_start, alive, slot" "another header"
+        good_inputs; sed -i '3s/\t-$//' "$in/continuity.tsv"
+        refused "continuity: a row is malformed" "a row of four fields"
+        good_inputs; sed -i '3s/^[^\t]*/not-a-time/' "$in/continuity.tsv"
+        refused "continuity: a row is malformed" "a row without a time"
+        good_inputs; awk -F'\t' -v OFS='\t' -v bad="2026-12-09T02:01:03Z\$(touch $w/executed)" 'NR == 3 { $1 = bad } { print }' "$in/continuity.tsv" >"$w/cont.new"; mv "$w/cont.new" "$in/continuity.tsv"
+        refused "continuity: a row is malformed" "a row whose time carries a command"
+        good_inputs; awk -F'\t' -v OFS='\t' -v bad="2026-12-09T02:01:03Z\`touch $w/executed\`" 'NR == 3 { $1 = bad } { print }' "$in/continuity.tsv" >"$w/cont.new"; mv "$w/cont.new" "$in/continuity.tsv"
+        refused "continuity: a row is malformed" "a row whose time carries a quoted command"
+        good_inputs; sed -i '3s/\t1\t-$/\t2\t-/' "$in/continuity.tsv"
+        refused "continuity: a row is malformed" "a row whose liveness is neither 0 nor 1"
+        good_inputs; sed -i '3s/\t4242\t/\t4243\t/' "$in/continuity.tsv"
+        refused "continuity: a row names another process" "a row of another process"
+        good_inputs; sed -i '3s/\t777\t/\t778\t/' "$in/continuity.tsv"
+        refused "continuity: a row names another process" "a row of the same number started at another time"
+        good_inputs; { cont_lines 1p; cont_lines 3p; cont_lines 2p; cont_lines '4,$p'; } >"$w/cont.new"; mv "$w/cont.new" "$in/continuity.tsv"
+        refused "continuity: the rows are out of order" "two rows swapped"
+        good_inputs; { cont_lines 1p; printf '%s\t4242\t777\t0\t-\n' "$(ts $((base + 3)))"; } >"$w/cont.new"; mv "$w/cont.new" "$in/continuity.tsv"
+        refused "continuity: the process is never seen alive" "one row of a process that was not alive"
+        good_inputs; sed -i '2,$s/\t1\t-$/\t0\t-/' "$in/continuity.tsv"
+        refused "continuity: the process is never seen alive" "rows that never see the process alive"
+        good_inputs; sed -i '2,$d' "$in/continuity.tsv"
+        refused "continuity: the process is never seen alive" "a record with a header and no row"
+        good_inputs; summary_with '.started_utc = "2026-12-09T02:00:10.000000000Z"'
+        refused "continuity: the first row is not within 300 s after started_utc" "a first row before the start"
+        good_inputs; sed -i '2,6d' "$in/continuity.tsv"
+        refused "continuity: the first row is not within 300 s after started_utc" "a first row more than 300 s after the start"
+        good_inputs; summary_with '.started_utc = "2026-12-09T00:00:00.250000000Z" | .finished_utc = "2026-12-09T00:30:00.750000000Z"'
+        refused "continuity: the first row is not within 300 s after started_utc" "a summary written before the launch"
+        good_inputs; summary_with '.started_utc = "2026-12-09T02:00:02.250000000Z" | .finished_utc = "2026-12-09T02:00:02.750000000Z" | .seconds = 0.5'
+        refused "continuity: finished_utc is before the first row" "a summary written before the first observation"
+        good_inputs; sed -i '5,9d' "$in/continuity.tsv"
+        refused "continuity: two rows are more than 300 s apart" "a gap of 360 s"
+        good_inputs; sed -i '5,8d' "$in/continuity.tsv"; sed -i '5s/^[^\t]*/2026-12-09T02:07:04Z/' "$in/continuity.tsv"
+        refused "continuity: two rows are more than 300 s apart" "a gap of 301 s"
+        good_inputs; sed -i '40s/\t1\t-$/\t0\t-/' "$in/continuity.tsv"
+        refused "continuity: the process is seen alive after it was seen gone" "a process seen alive again after it was seen gone"
+        good_inputs; sed -i '/^2026-12-09T05:0[0-9]/d' "$in/continuity.tsv"
+        refused "continuity: the process is not seen alive at or after finished_utc" "no observation of the process after its summary was written"
+        echo "ok   recipes-archive-duration"
         )
         echo "recipes-on-fixtures: all fixture cases behave as stated"
       '';
