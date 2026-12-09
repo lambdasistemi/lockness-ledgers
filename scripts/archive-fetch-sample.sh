@@ -24,7 +24,7 @@ check_network "$network"
 [[ $count =~ ^[1-9][0-9]*$ ]] || die "the number of transactions must be a positive integer"
 seed=${SEED:-1}
 [[ $seed =~ ^[0-9]+$ ]] || die "SEED must be a number"
-data=$root/$network/archive
+data=$(archive_dir "$network")
 [[ -d $data/db ]] || die "no archive database at $data/db"
 hardware=$(hardware_id)
 

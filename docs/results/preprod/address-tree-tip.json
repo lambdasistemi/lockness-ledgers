@@ -1,12 +1,27 @@
 {
   "chain_point": {
-    "block_hash": "161c1235248c5b49c57f4cdf50700b9f5d01ee2b407cd583b46e1c34d05d49f4",
-    "slot": 64367292
+    "block_hash": "625bc627003cb34208709ae5124e1b3af424004906d13c84ad601375fe53469c",
+    "slot": 141111625
   },
+  "db_bytes": 2368334148,
   "hardware": "sizing-host",
+  "hwm_kb": 4266224,
   "network": "preprod",
   "part": "address-tree",
-  "processed_slot": 64366521,
+  "process": {
+    "pid": 4175320,
+    "proc_start": 436307540,
+    "which": "restart"
+  },
+  "process_id": 4175320,
+  "raw": [
+    {
+      "file": "address-tree-tip-readings.txt",
+      "sha256": "3a54c8c5b075bc37b19f324a963514fcaa6b216b01631c2f535a0fa23f8fe833"
+    }
+  ],
   "recipe": "tip-footprint preprod",
-  "status": "in-progress"
+  "rss_kb": 923652,
+  "status": "measured",
+  "utxo_changes_count": 13274
 }

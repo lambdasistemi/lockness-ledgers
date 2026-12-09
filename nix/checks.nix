@@ -146,7 +146,8 @@ let
           awk -v net="$net" '
             $0 == "<!-- report:begin " net " -->" { on = 1; next }
             $0 == "<!-- report:end " net " -->" { on = 0 }
-            on && /^\|/ { print }
+            on && /^\|/ && !closed { print; seen = 1; next }
+            on && seen && !/^\|/ { closed = 1 }
           ' docs/sizing.md >"$work/$net.table"
           lines=$(wc -l <"$work/$net.table")
           if [ "$lines" -ne 8 ]; then
@@ -197,6 +198,18 @@ let
             esac
           done <"$work/$net.cells"
         done
+        # estimate-labelled: every link to a derivation lands on a derivation of the page, and an estimate cell carries one
+        grep -o '(#derivation-[^)]*)' docs/sizing.md | sort -u | tr -d '()#' >"$work/anchors" || true
+        while IFS= read -r anchor; do
+          if ! grep -qF "id=\"$anchor\"" docs/sizing.md; then
+            echo "report-matches-results: the page links the derivation $anchor and does not hold it" >&2
+            exit 1
+          fi
+        done <"$work/anchors"
+        if grep -E '^\|.*estimate: ' docs/sizing.md | grep -vqF '(#derivation-'; then
+          echo "report-matches-results: a row holds an estimate that links no derivation" >&2
+          exit 1
+        fi
         echo "report-matches-results: ''${#results[@]} results, 2 tables of 6 rows by 7 columns, page equals generator output"
       '';
     };
@@ -223,7 +236,7 @@ let
           local d=$1
           mkdir -p "$d/preprod" "$d/mainnet"
           jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk"}}}' >"$d/host.json"
-          jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$d/pending.json"
+          jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes", "fits") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$d/pending.json"
           jq -n --arg h "$hash_a" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", db_bytes: 53687091200, rss_kb: 2097152}' >"$d/preprod/address-tree-tip.json"
           jq -n --arg h "$hash_b" '{recipe: "sync-summary preprod", network: "preprod", part: "address-tree", status: "in-progress", chain_point: {slot: 777, block_hash: $h}, hardware: "fixture-host", processed_slot: 777, elapsed_s: 600, slots_per_s: 1.5}' >"$d/preprod/address-tree-sync.json"
           printf 'output\tendpoint\n' >"$d/preprod/address-tree-requests.tsv"
@@ -242,8 +255,26 @@ let
         <!-- report:begin preprod -->
         <!-- report:end preprod -->
 
+        <!-- report:begin curve preprod -->
+        <!-- report:end curve preprod -->
+
+        <!-- report:begin fits preprod -->
+        <!-- report:end fits preprod -->
+
+        <!-- report:begin derivations preprod -->
+        <!-- report:end derivations preprod -->
+
         <!-- report:begin mainnet -->
         <!-- report:end mainnet -->
+
+        <!-- report:begin curve mainnet -->
+        <!-- report:end curve mainnet -->
+
+        <!-- report:begin fits mainnet -->
+        <!-- report:end fits mainnet -->
+
+        <!-- report:begin derivations mainnet -->
+        <!-- report:end derivations mainnet -->
         PAGE
 
         cell() {
@@ -280,7 +311,7 @@ let
         bash scripts/report.sh --results "$work/base" --page "$work/base/page.md"
         page=$work/base/page.md
         grep -qx 'Sentinel line outside the generated regions.' "$page"
-        expect_cell "$page" preprod "Address tree" 1 "pending (sync in progress at slot 777)"
+        expect_cell "$page" preprod "Address tree" 1 "pending (sync not at the tip)"
         expect_cell "$page" preprod "Address tree" 2 "50.0 GiB [^preprod-address-tree-tip]"
         expect_cell "$page" preprod "Address tree" 3 "2.0 GiB [^preprod-address-tree-tip]"
         expect_cell "$page" preprod "Address tree" 4 "pending (fixture reason for preprod/address-tree)"
@@ -462,6 +493,105 @@ let
         fi
         grep -qF -- "<!-- report:begin mainnet -->" "$t/err"
         echo "ok   marker refused"
+
+        # The final page: estimates are labelled and linked, curve and fits have their own regions, interruptions stay pending
+        region() {  # <page> <name>: the lines between the markers of a region
+          awk -v name="$2" '$0 == "<!-- report:begin " name " -->" { on = 1; next } $0 == "<!-- report:end " name " -->" { on = 0 } on' "$1"
+        }
+        final_tree() {
+          local t=$1
+          cp -r "$work/base" "$t"
+          cp "$work/page.md" "$t/page.md"
+          jq -n --arg h "$hash_a" '{recipe: "rollback-depth preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", depth: 2160, operations: 4320, rollback_s: 120, estimates: {rollback_s: "operations over the cited rate"}, derivation: "4320 operations at 36 per second"}' >"$t/preprod/address-tree-rollback.json"
+          jq -n --arg h "$hash_a" '{recipe: "retained-curve preprod", network: "preprod", part: "retained-points", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", window: {first_slot: 1000, last_slot: 25000, blocks: 25}, estimates: {storage_bytes_per_day: "changed leaves times bytes per changed leaf", latency_s: "undo operations over the cited rate"}, derivation: "see the recipe", intervals: [{name: "every-block", retained_points: 25, changed_leaves: 9, leaves_per_point: 0.36, storage_bytes_per_day: 16200000, latency_s: {"1": 0.18, "10": 1.8, "100": 18}}, {name: "every-10-blocks", retained_points: 3, changed_leaves: 5, leaves_per_point: 1.6667, storage_bytes_per_day: 9000000, latency_s: {"1": 0.8333, "10": 8.333, "100": 83.33}}, {name: "every-hour", retained_points: 7, changed_leaves: 7, leaves_per_point: 1, storage_bytes_per_day: 12600000, latency_s: {"1": 0.5, "10": 5, "100": 50}}, {name: "every-epoch", retained_points: 5, changed_leaves: 3, leaves_per_point: 0.6, storage_bytes_per_day: 5400000, latency_s: {"1": 0.3, "10": 3, "100": 30}}]}' >"$t/preprod/retained-points-curve.json"
+          jq -n --arg h "$hash_a" '{recipe: "fits preprod", network: "preprod", part: "fits", status: "measured", chain_point: {slot: 123456, block_hash: $h}, hardware: "fixture-host", targets: [{name: "measuring host"}, {name: "small"}], configurations: [{components: ["address-tree", "archive-database", "retained-points"], retention: {interval: "every-hour", days: 7}, complete: true, disk_bytes: 335000000000, memory_bytes: 10000000000, verdicts: [{target: "measuring host", disk: "fits"}, {target: "small", disk: "exceeds"}]}, {components: ["address-tree", "asset-tree"], retention: {interval: "none", days: 0}, complete: false, verdicts: [{target: "measuring host", disk: "not established"}, {target: "small", disk: "not established"}]}]}' >"$t/preprod/fits.json"
+        }
+
+        # no curve and no fits result: both regions say pending with the reason of the part
+        t=$work/final-pending
+        cp -r "$work/base" "$t"
+        cp "$work/page.md" "$t/page.md"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        region "$t/page.md" "curve preprod" | grep -Fq "pending (fixture reason for preprod/retained-points)"
+        region "$t/page.md" "fits preprod" | grep -Fq "pending (fixture reason for preprod/fits)"
+        echo "ok   a network without a curve or a fits result says pending, with the reason"
+
+        t=$work/final
+        final_tree "$t"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" preprod "Address tree" 1 "pending (sync not at the tip)"
+        # a sync that is not at the tip yields the pending cell and nothing else: no rate, no total
+        [ ! -e "$t/preprod/address-tree-rates.json" ]
+        if region "$t/page.md" "preprod" | grep -iqF "throughput"; then echo "FAIL a sync not at the tip publishes a rate" >&2; exit 1; fi
+        got=$(cell "$t/page.md" preprod "Address tree" 4)
+        case $got in
+          "estimate: 2.0 min ([derivation](#derivation-preprod-address-tree-rollback))"*"[^preprod-address-tree-rollback]") ;;
+          *) echo "FAIL the rollback cell reads '$got'" >&2; exit 1 ;;
+        esac
+        grep -Fq "[^preprod-address-tree-rollback]: slot 123456, block $hash_a, hardware fixture-host" "$t/page.md"
+        region "$t/page.md" "derivations preprod" | grep -Fq "4320 operations at 36 per second"
+        region "$t/page.md" "derivations preprod" | grep -Fq 'id="derivation-preprod-address-tree-rollback"'
+        curve=$(region "$t/page.md" "curve preprod")
+        echo "$curve" | grep -F "every block" | grep -Fq "25"
+        echo "$curve" | grep -F "every block" | grep -Fq "estimate: 15.4 MiB"
+        echo "$curve" | grep -F "every epoch" | grep -Fq "estimate: 5.1 MiB"
+        fits=$(region "$t/page.md" "fits preprod")
+        echo "$fits" | grep -F "address-tree + archive-database + retained-points" | grep -Fq "312.0 GiB"
+        echo "$fits" | grep -F "address-tree + archive-database + retained-points" | grep -Fq "exceeds"
+        echo "$fits" | grep -F "address-tree + asset-tree" | grep -Fq "not established"
+        cp "$t/page.md" "$work/final-rerun.md"
+        bash scripts/report.sh --results "$t" --page "$work/final-rerun.md"
+        diff -u "$t/page.md" "$work/final-rerun.md"
+        echo "ok   estimates are labelled and linked; curve, fits and derivations render and regenerate identically"
+
+        # a missing value renders as its pending reason, never as arithmetic on nothing; with no reason it is refused
+        t=$work/null-latency
+        final_tree "$t"
+        jq '.pending_reason = "undo rate not measured: cardano-utxo-csmt #251, #252" | .intervals |= map(.latency_s = {"1": null, "10": null, "100": null})' "$work/final/preprod/retained-points-curve.json" >"$t/preprod/retained-points-curve.json"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        row=$(region "$t/page.md" "curve preprod" | grep -F "every block")
+        echo "$row" | grep -Fq "| pending (undo rate not measured: cardano-utxo-csmt #251, #252) | pending (undo rate not measured: cardano-utxo-csmt #251, #252) | pending (undo rate not measured: cardano-utxo-csmt #251, #252) |"
+        echo "$row" | grep -Fq "estimate: 15.4 MiB"
+        jq 'del(.pending_reason)' "$t/preprod/retained-points-curve.json" >"$work/curve-noreason.json"
+        cp "$work/curve-noreason.json" "$t/preprod/retained-points-curve.json"
+        jq 'del(."preprod/retained-points")' "$t/pending.json" >"$work/pending-noreason.json"
+        cp "$work/pending-noreason.json" "$t/pending.json"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator accepted a missing value with no reason" >&2
+          exit 1
+        fi
+        grep -qF "preprod/retained-points-curve.json: a value is missing and neither the result nor pending.json gives a reason" "$t/err"
+        echo "ok   a missing value shows its pending reason and, with no reason, is refused naming the file"
+
+        # an estimate without its derivation is refused, naming the file
+        t=$work/estimate-no-derivation
+        final_tree "$t"
+        jq '.derivation = ""' "$work/final/preprod/address-tree-rollback.json" >"$t/preprod/address-tree-rollback.json"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator accepted an estimate without a derivation" >&2
+          exit 1
+        fi
+        grep -qF "preprod/address-tree-rollback.json: an estimate carries no derivation" "$t/err"
+        t=$work/estimate-unlabelled
+        final_tree "$t"
+        jq 'del(.estimates)' "$work/final/preprod/address-tree-rollback.json" >"$t/preprod/address-tree-rollback.json"
+        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
+          echo "FAIL the generator accepted a rollback time that is not labelled an estimate" >&2
+          exit 1
+        fi
+        grep -qF "preprod/address-tree-rollback.json: rollback_s is an estimate and the result does not label it" "$t/err"
+        echo "ok   an estimate without a derivation, and a rollback time without its label, are refused"
+
+        # an interrupted sync and an archive that failed continuity stay pending with their own reasons
+        t=$work/interrupted
+        final_tree "$t"
+        jq -n --arg h "$hash_a" '{recipe: "sync-summary preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 100, block_hash: $h}, hardware: "fixture-host", pending_reason: "sync restarted; phase times not measured", phases: [{name: "restore", status: "pending (sync restarted; phase times not measured)"}, {name: "replay", status: "pending (sync restarted; phase times not measured)"}, {name: "readiness", status: "pending (sync restarted; phase times not measured)"}], observations: {service_starts: 2}}' >"$t/preprod/address-tree-sync.json"
+        jq -n --arg h "$hash_a" '{recipe: "archive-scan preprod", network: "preprod", part: "archive-index", status: "measured", chain_point: {slot: 900, block_hash: $h}, hardware: "fixture-host", pending_reason: "initial-scan time published separately"}' >"$t/preprod/archive-index-sync.json"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" preprod "Address tree" 1 "pending (sync restarted; phase times not measured)"
+        expect_cell "$t/page.md" preprod "Archive index" 1 "pending (initial-scan time published separately)"
+        region "$t/page.md" "preprod" | grep -F "restore" | grep -Fq "phase times not measured"
+        echo "ok   a restarted sync lists its phases as pending and stays pending; the archive scan time stays pending as published separately"
         echo "report-fixtures: all fixture cases behave as stated"
       '';
     };
@@ -631,6 +761,7 @@ let
         pkgs.python3
         pkgs.just
         pkgs.bash
+        pkgs.gnused
       ];
       text = ''
         work=$(mktemp -d)
@@ -710,8 +841,8 @@ let
         done
 
         # the result and the report work together: a fallback summary must not break the report
-        jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$results/pending.json"
-        printf '<!-- report:begin preprod -->\n<!-- report:end preprod -->\n<!-- report:begin mainnet -->\n<!-- report:end mainnet -->\n' >"$work/seam-page.md"
+        jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes", "fits") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$results/pending.json"
+        { for n in preprod mainnet; do for k in "" 'curve ' 'fits ' 'derivations '; do printf '<!-- report:begin %s%s -->\n<!-- report:end %s%s -->\n' "$k" "$n" "$k" "$n"; done; done; } >"$work/seam-page.md"
         bash scripts/report.sh --results "$results" --page "$work/seam-page.md"
         grep -F '| Address tree | 2.0 min (up to 60 s late) [^preprod-address-tree-sync] |' "$work/seam-page.md" >/dev/null
         grep -F '[^preprod-address-tree-sync]: ' "$work/seam-page.md" | grep -Fq "resolved afterwards from the block listing of the service"
@@ -811,6 +942,15 @@ let
           .status == "measured" and .recipe == "tip-footprint preprod" and .rss_kb == 4200 and .hwm_kb == 4300
           and .process_id == 4242 and .db_bytes == $db and .utxo_changes_count == 7 and (has("leaf_count") | not)
           and .chain_point == {slot: 101, block_hash: $h} and .hardware == "fixture-host"' "$t" >/dev/null
+        # the raw readings behind the figures are kept, named by their hash, and say what the cells say
+        raw=$results/preprod/address-tree-tip-readings.txt
+        test "$(jq -r '.raw[0].file' "$t")" = address-tree-tip-readings.txt
+        test "$(jq -r '.raw[0].sha256' "$t")" = "$(sha256sum "$raw" | cut -d' ' -f1)"
+        grep -Eq '^VmRSS:[[:space:]]+4200 kB$' "$raw"
+        grep -Eq '^VmHWM:[[:space:]]+4300 kB$' "$raw"
+        grep -qF "du -sb of the database directory: $want_db" "$raw"
+        grep -Eq '^point read before: .*"slot":101' "$raw"
+        grep -Eq '^point read after: .*"slot":101' "$raw"
         echo "ok   tip-footprint measured, memory from the recorded process"
 
         # a process that is not the recorded one is not the service: no result, nothing replaced
@@ -824,6 +964,35 @@ let
         test "$(sums)" = "$before"
         sed -i 's/ 778 / 777 /' "$work/proc/4242/stat"
         echo "ok   tip-footprint refuses a process that does not match the run record"
+
+        # a run that was restarted: the process that serves it is the restarted one, and the result says so
+        cp "$root/preprod/run.env" "$work/run.env.keep"
+        printf 'restart_pid=5353 restart_proc_start=888\n' >>"$root/preprod/run.env"
+        mkdir -p "$work/proc/5353"
+        awk 'BEGIN { printf "5353 (fixture) S"; for (i = 4; i <= 52; i++) printf " %d", (i == 22 ? 888 : 0); print "" }' >"$work/proc/5353/stat"
+        printf 'Name:\tfixture\nVmHWM:\t    9100 kB\nVmRSS:\t    9000 kB\n' >"$work/proc/5353/status"
+        bash scripts/tip-footprint.sh preprod
+        jq -e '.status == "measured" and .rss_kb == 9000 and .hwm_kb == 9100 and .process_id == 5353 and .process == {which: "restart", pid: 5353, proc_start: 888}' "$t" >/dev/null
+        # the first process, which is still there, is not the service after a restart
+        sed -i 's/ 888 / 889 /' "$work/proc/5353/stat"
+        before=$(sums)
+        if bash scripts/tip-footprint.sh preprod 2>"$work/err"; then
+          echo "FAIL tip-footprint read the first process after a restart, or accepted a wrong start time" >&2
+          exit 1
+        fi
+        grep -qF "process 5353 is not the service this run recorded" "$work/err"
+        test "$(sums)" = "$before"
+        rm -r "$work/proc/5353"
+        if bash scripts/tip-footprint.sh preprod 2>"$work/err"; then
+          echo "FAIL tip-footprint read the first process after a restart" >&2
+          exit 1
+        fi
+        test "$(sums)" = "$before"
+        cp "$work/run.env.keep" "$root/preprod/run.env"
+        bash scripts/tip-footprint.sh preprod
+        jq -e '.process == {which: "first", pid: 4242, proc_start: 777}' "$t" >/dev/null
+        before=$(sums)
+        echo "ok   tip-footprint measures the restarted process when the run was restarted, refuses a mismatched start or the first process, and names the process"
 
         # a tip that never holds still while the footprint is read yields no footprint
         stop_server
@@ -1075,6 +1244,7 @@ let
         # a stand-in of archive-scan: the answer of each subcommand, or a failure
         sub=$1
         shift
+        [ -z "$FAKE_LOG" ] || printf '%s %s\n' "$sub" "$*" >>"$FAKE_LOG"
         [ -z "$FAKE_MARKER" ] || touch "$FAKE_MARKER"
         [ "$FAKE_MODE" != fail ] || exit 3
         while [ $# -gt 0 ]; do
@@ -1175,8 +1345,8 @@ let
         echo "ok   archive-sizes publishes the bytes of the columns of each part"
         # a completed scan and its sizes reach the report: the sizes are published, the duration is pending
         mkdir -p "$w/rep"
-        jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$w/results/pending.json"
-        printf '# Page\n\n<!-- report:begin preprod -->\n<!-- report:end preprod -->\n\n<!-- report:begin mainnet -->\n<!-- report:end mainnet -->\n' >"$w/rep/page.md"
+        jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes", "fits") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$w/results/pending.json"
+        { printf '# Page\n\n'; for n in preprod mainnet; do for k in "" 'curve ' 'fits ' 'derivations '; do printf '<!-- report:begin %s%s -->\n<!-- report:end %s%s -->\n\n' "$k" "$n" "$k" "$n"; done; done; } >"$w/rep/page.md"
         bash scripts/report.sh --results "$w/results" --page "$w/rep/page.md"
         row=$(grep -F '| Archive index |' "$w/rep/page.md" | head -n 1)
         case $row in
@@ -1201,7 +1371,241 @@ let
         refuses lineage-sample-failed-scanner env FAKE_MODE=fail bash scripts/lineage-sample.sh preprod "$POLICY"
         refuses lineage-sample-bad-policy bash scripts/lineage-sample.sh preprod nothex
         refuses lineage-sample-invalid-network bash scripts/lineage-sample.sh ../preprod "$POLICY"
+
+        # the archive directory is named by ARCHIVE_DIR: a plain name under the sizing root of the network, never a path
+        for recipe in archive-sizes archive-fetch-sample lineage-sample archive-scan; do
+          case $recipe in
+            archive-sizes | archive-scan) args="preprod" ;;
+            archive-fetch-sample) args="preprod 5" ;;
+            lineage-sample) args="preprod $POLICY" ;;
+          esac
+          for bad in ../archive /srv/prod-hot a/b Archive -x; do
+            # shellcheck disable=SC2086
+            if env ARCHIVE_DIR=$bad bash scripts/$recipe.sh $args 2>"$w/err"; then
+              echo "FAIL $recipe accepted ARCHIVE_DIR=$bad" >&2
+              exit 1
+            fi
+            grep -qF "ARCHIVE_DIR" "$w/err"
+          done
+        done
+        for recipe in archive-sizes archive-fetch-sample lineage-sample; do
+          case $recipe in
+            archive-sizes) args="preprod" ;;
+            archive-fetch-sample) args="preprod 5" ;;
+            lineage-sample) args="preprod $POLICY" ;;
+          esac
+          # shellcheck disable=SC2086
+          if env ARCHIVE_DIR=elsewhere bash scripts/$recipe.sh $args 2>"$w/err"; then
+            echo "FAIL $recipe read the default directory although ARCHIVE_DIR names another" >&2
+            exit 1
+          fi
+          grep -qF "elsewhere/db" "$w/err"
+        done
+        # the path each recipe hands to the scanner is under the directory named, never the default one
+        mkdir -p "$w/root/preprod/archive-final/db"
+        : >"$w/calls"
+        export FAKE_LOG="$w/calls"
+        ARCHIVE_DIR=archive-final bash scripts/archive-sizes.sh preprod
+        ARCHIVE_DIR=archive-final bash scripts/archive-fetch-sample.sh preprod 5
+        ARCHIVE_DIR=archive-final bash scripts/lineage-sample.sh preprod "$POLICY"
+        ARCHIVE_DIR=archive-final bash scripts/archive-scan.sh preprod
+        unset FAKE_LOG
+        [ "$(wc -l <"$w/calls")" -eq 4 ]
+        [ "$(grep -cF -- "--database $w/root/preprod/archive-final/db" "$w/calls")" -eq 4 ]
+        [ "$(grep -c -- "root/preprod/archive/" "$w/calls")" -eq 0 ]
+        grep -F "scan " "$w/calls" | grep -qF -- "--output-dir $w/root/preprod/archive-final"
+        test -s "$w/root/preprod/archive-final/run.env"
+        echo "ok   the archive recipes take their directory from ARCHIVE_DIR, a plain name"
         echo "ok   recipes-archive-and-lineage"
+        )
+        # the recipes of the final report, on fixtures: nothing here reads the host
+        (
+        w=$(mktemp -d)
+        trap 'rm -rf "$w"' EXIT
+        LOCKNESS_FIXTURES=1
+        SIZING_ROOT=$w/root
+        RESULTS_DIR=$w/results
+        API_URL=http://127.0.0.1:1
+        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR API_URL
+        mkdir -p "$w/results/preprod/inputs" "$w/results/mainnet/inputs" "$w/root/preprod" "$w/root/mainnet"
+        jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk", size_bytes: 500000000000}}}' >"$w/results/host.json"
+        hx() { printf "$1%.0s" $(seq 1 64); }
+        hash_c=$(hx c)
+        hash_d=$(hx d)
+        hash_e=$(hx e)
+        sums() { (cd "$w/results" && { find . -type f -print0 | xargs -0 sha256sum 2>/dev/null || true; } | sort); }
+        refuses() {  # <name> <command...>: it fails and leaves every result as it was
+          local name=$1 before after
+          shift
+          before=$(sums)
+          if "$@" 2>"$w/err"; then
+            echo "FAIL $name: the recipe succeeded" >&2
+            exit 1
+          fi
+          if ! grep -Eq '^[a-z-]+: ' "$w/err" || grep -q 'No such file' "$w/err"; then
+            echo "FAIL $name: it did not refuse in the recipe's own words" >&2
+            exit 1
+          fi
+          after=$(sums)
+          [ "$before" = "$after" ] || { echo "FAIL $name: a result changed" >&2; exit 1; }
+          echo "ok   $name refused"
+        }
+
+        # sync-summary after a restart: a sync started more than once publishes no phase time and no readiness time, and says so; one start publishes them
+        b=$w/root/preprod
+        printf 'network=preprod\nstart_utc=2026-12-08T19:09:21Z\nstart_epoch=1796756961\nimage=ghcr.io/example/fixture:abc id=sha256:fixture\ncommand=docker run fixture\npid=4242\nproc_start=777\nstopped_utc=2026-12-09T01:14:34Z reason=host memory pressure; replay done 00:40:56Z; resumes from db\nend_utc=2026-12-09T01:15:33Z\nrestart_utc=2026-12-09T01:29:15Z\nrestart_pid=4343 restart_proc_start=888\n' >"$b/run.env"
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\n2026-12-08T19:09:21Z\t0\t100\t100\t10\t-\t-\t1000\t196\t{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}\n2026-12-09T01:14:28Z\t21907\t5000\t5000\t900\t-\t-\t5000\t175\t-\n' >"$b/samples.tsv"
+        printf 'utc\telapsed_s\trss_kb\tcpu_ticks\tdb_bytes\tavail_gb\tready\tlast_block_point\n2026-12-09T01:29:15Z\t0\t207720\t324\t5377706749\t120\t-\t-\n2026-12-09T01:30:15Z\t60\t2344868\t11273\t2310775939\t113\t{"processedSlot":90,"ready":false,"slotsBehind":10,"tipSlot":100}\t%s@90\n2026-12-09T01:31:35Z\t140\t2400000\t12000\t2310775940\t113\t{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}\t%s@100\n2026-12-09T01:32:35Z\t200\t2400100\t12100\t2310775941\t113\t{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}\t%s@101\n' "$hash_c" "$hash_d" "$hash_e" >"$b/samples-restart.tsv"
+        start_line() { printf '[%s] Starting up Cardano UTxO CSMT client...\n' "$1"; }
+        filler() { printf '[%s] blocks=1 utxos=1 blk/s=1 utxo/s=1 tip=N/A phase=Restoring\n' "$1"; }
+        { start_line '2026-12-08 19:09:21.591023055'; filler '2026-12-08 19:09:22.685363336'; start_line '2026-12-09 01:29:22.500000000'; filler '2026-12-09 01:29:23.890689522'; } >"$b/sync.log"
+        cp "$b/sync.log" "$w/sync.log.keep"
+        cp "$b/run.env" "$w/run.env.keep"
+        cp "$b/samples-restart.tsv" "$w/restart.keep"
+        bash scripts/sync-summary.sh preprod
+        r=$w/results/preprod/address-tree-sync.json
+        jq -e --arg h "$hash_d" '
+          .status == "measured" and .part == "address-tree" and .hardware == "fixture-host" and (has("duration_s") | not)
+          and .pending_reason == "sync restarted; phase times not measured"
+          and .phases == [{name: "restore", status: "pending (sync restarted; phase times not measured)"}, {name: "replay", status: "pending (sync restarted; phase times not measured)"}, {name: "readiness", status: "pending (sync restarted; phase times not measured)"}]
+          and .observations == {service_starts: 2, stopped_utc: "2026-12-09T01:14:34Z", stop_ended_utc: "2026-12-09T01:15:33Z", restarted_utc: "2026-12-09T01:29:15Z", first_ready_utc: "2026-12-09T01:31:35Z", first_ready_processed_slot: 100}
+          and .chain_point == {slot: 100, block_hash: $h}' "$r" >/dev/null
+        for f in $(jq -r '.raw[].file' "$r"); do
+          [ "$(jq -r --arg f "$f" '.raw[] | select(.file == $f) | .sha256' "$r")" = "$(sha256sum "$w/results/preprod/$f" | cut -d' ' -f1)" ]
+        done
+        [ "$(jq '[.raw[].file] | sort' -c "$r")" = '["address-tree-run.env","address-tree-samples-restart.tsv","address-tree-samples.tsv","address-tree-starts.log"]' ]
+        [ "$(wc -l <"$w/results/preprod/address-tree-starts.log")" -eq 2 ]
+        echo "ok   sync-summary: two starts of the service publish no phase time and no readiness time, without reading the service"
+
+        # three starts
+        { start_line '2026-12-08 19:09:21.591023055'; filler '2026-12-08 19:09:22.685363336'; start_line '2026-12-09 01:29:22.500000000'; filler '2026-12-09 01:29:23.890689522'; start_line '2026-12-09 02:00:00.100000000'; } >"$b/sync.log"
+        bash scripts/sync-summary.sh preprod
+        jq -e '.observations.service_starts == 3 and (has("duration_s") | not) and ([.phases[].status] | unique) == ["pending (sync restarted; phase times not measured)"] and ([.phases[] | keys[]] | unique) == ["name", "status"]' "$r" >/dev/null
+        [ "$(wc -l <"$w/results/preprod/address-tree-starts.log")" -eq 3 ]
+        echo "ok   sync-summary: three starts publish no phase time either"
+
+        # a second start in the log alone, with no marker in the run record and no restart samples
+        printf 'network=preprod\nstart_utc=2026-12-08T19:09:21Z\nimage=ghcr.io/example/fixture:abc id=sha256:fixture\ncommand=docker run fixture\npid=4242\nproc_start=777\n' >"$b/run.env"
+        mv "$b/samples-restart.tsv" "$w/restart.moved"
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n2026-12-08T19:09:21Z\t0\t100\t100\t10\t-\t-\t1000\t196\t{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}\t%s@10\n2026-12-08T22:00:00Z\t10000\t200\t200\t10\t-\t-\t1000\t196\t{"processedSlot":50,"ready":true,"slotsBehind":0,"tipSlot":50}\t%s@50\n' "$hash_c" "$hash_c" >"$b/samples.tsv"
+        bash scripts/sync-summary.sh preprod
+        jq -e --arg h "$hash_c" '(has("duration_s") | not) and .pending_reason == "sync restarted; phase times not measured" and .chain_point == {slot: 50, block_hash: $h} and .observations == {service_starts: 3}' "$r" >/dev/null
+        echo "ok   sync-summary: a second start seen only in the log, with the first run already ready, publishes no total"
+
+        # a restart recorded in the run record and no sample of the restarted process
+        cp "$w/run.env.keep" "$b/run.env"
+        { start_line '2026-12-08 19:09:21.591023055'; } >"$b/sync.log"
+        bash scripts/sync-summary.sh preprod
+        jq -e '(has("duration_s") | not) and .pending_reason == "sync restarted; phase times not measured" and .observations.stopped_utc == "2026-12-09T01:14:34Z" and (.observations | has("first_ready_utc") | not)' "$r" >/dev/null
+        echo "ok   sync-summary: a restart recorded in the run record puts the run here whatever else is missing"
+
+        # exactly one start of the service: the time is published
+        pv=$w/root/preview
+        mkdir -p "$pv"
+        printf 'network=preview\nstart_utc=2026-12-08T19:09:21Z\nimage=ghcr.io/example/fixture:abc id=sha256:fixture\ncommand=docker run fixture\npid=4242\nproc_start=777\n' >"$pv/run.env"
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n2026-12-08T19:09:21Z\t0\t100\t100\t10\t-\t-\t1000\t196\t{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}\t%s@10\n2026-12-08T19:19:21Z\t600\t200\t200\t10\t-\t-\t1000\t196\t{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}\t%s@100\n' "$hash_c" "$hash_d" >"$pv/samples.tsv"
+        start_line '2026-12-08 19:09:21.591023055' >"$pv/sync.log"
+        bash scripts/sync-summary.sh preview
+        jq -e '.status == "measured" and .duration_s == 600 and (has("pending_reason") | not) and (has("phases") | not)' "$w/results/preview/address-tree-sync.json" >/dev/null
+        echo "ok   sync-summary: a sync with exactly one start of the service publishes its time"
+        # no start recorded anywhere: a ready row still publishes no time
+        rm -f "$pv/sync.log"
+        grep -v '^start_utc=' "$pv/run.env" >"$pv/run.env.new" && mv "$pv/run.env.new" "$pv/run.env"
+        bash scripts/sync-summary.sh preview
+        jq -e '(has("duration_s") | not) and .pending_reason == "no start record; phase times not measured" and ([.phases[].status] | unique) == ["pending (no start record; phase times not measured)"] and .observations.service_starts == 0' "$w/results/preview/address-tree-sync.json" >/dev/null
+        echo "ok   sync-summary: with no start recorded in the log or the run record, a ready row publishes no time"
+
+        # the point of the first ready sample after a restart: its own sample, else the retained listing, else nothing
+        { start_line '2026-12-08 19:09:21.591023055'; start_line '2026-12-09 01:29:22.500000000'; } >"$b/sync.log"
+        cp "$w/restart.keep" "$b/samples-restart.tsv"
+        cp "$w/run.env.keep" "$b/run.env"
+        sed -i "s/$hash_d@100/-/" "$b/samples-restart.tsv"
+        refuses sync-summary-first-ready-without-its-point bash scripts/sync-summary.sh preprod
+        jq -n --arg d "$hash_d" '[{blockHash: $d, merkleRoot: $d, slotNo: 100}]' >"$b/merkle-roots-20261209T013927Z.json"
+        bash scripts/sync-summary.sh preprod
+        jq -e --arg h "$hash_d" '.chain_point == {slot: 100, block_hash: $h} and .chain_point_source == "retained-listing" and ([.raw[].file] | index("address-tree-merkle-roots.raw") != null)' "$r" >/dev/null
+        echo "ok   sync-summary takes the first-ready point from the retained listing when its sample carries none"
+        cp "$w/restart.keep" "$b/samples-restart.tsv"
+        rm -f "$b/merkle-roots-20261209T013927Z.json"
+
+        # a file another process appends to is read once: copied, hashed and computed from the copy; an append after the copy changes nothing
+        shim=$w/shim
+        mkdir -p "$shim"
+        cat >"$shim/cp" <<SHIM
+        #!$(command -v bash)
+        $(command -v cp) "\$@" || exit
+        prev=
+        for a in "\$@"; do src=\$prev; prev=\$a; done
+        if [ -n "\$APPEND_TO" ] && [ "\$src" = "\$APPEND_TO" ]; then printf '%s\n' "\$APPEND_LINE" >>"\$APPEND_TO"; fi
+        SHIM
+        chmod +x "$shim/cp"
+        sha_restart=$(sha256sum "$b/samples-restart.tsv" | cut -d' ' -f1)
+        PATH="$shim:$PATH" APPEND_TO="$b/samples-restart.tsv" APPEND_LINE=$(printf '2026-12-09T01:33:35Z\t260\t1\t1\t1\t1\t{"processedSlot":200,"ready":true}\t%s@200' "$hash_e") bash scripts/sync-summary.sh preprod
+        jq -e --arg h "$hash_d" --arg sha "$sha_restart" '.chain_point == {slot: 100, block_hash: $h} and (.raw[] | select(.file == "address-tree-samples-restart.tsv") | .sha256 == $sha)' "$r" >/dev/null
+        [ "$(sha256sum "$b/samples-restart.tsv" | cut -d' ' -f1)" != "$sha_restart" ]
+        [ "$(sha256sum "$w/results/preprod/address-tree-samples-restart.tsv" | cut -d' ' -f1)" = "$sha_restart" ]
+        cp "$w/restart.keep" "$b/samples-restart.tsv"
+        echo "ok   sync-summary reads the restart samples once: a line appended after the copy changes neither the result nor its hash"
+        jq -n --arg e "$hash_e" '[{blockHash: $e, merkleRoot: $e, slotNo: 100}]' >"$b/merkle-roots-20261209T013927Z.json"
+        if bash scripts/sync-summary.sh preprod 2>"$w/err"; then echo "FAIL sync-summary took one of two different hashes of a slot" >&2; exit 1; fi
+        grep -qF "$hash_d" "$w/err" && grep -qF "$hash_e" "$w/err"
+        rm -f "$b/merkle-roots-20261209T013927Z.json"
+        echo "ok   sync-summary refuses two sources that name one slot with different block hashes, naming both"
+
+        # fits: component sums against the measuring host and named sizes
+        p=$w/results/preprod
+        jq -n --arg h "$hash_c" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: 100000000000, rss_kb: 9765625}' >"$p/address-tree-tip.json"
+        # the archive is compressed: the logical bytes of its columns (300 GB) are more than the 200 GB it occupies on disk
+        for part in archive-index archive-copy lineage-indexes; do
+          jq -n --arg h "$hash_c" --arg part "$part" '{recipe: "archive-sizes preprod", network: "preprod", part: $part, status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: 300000000000, directory_bytes: 200000000000}' >"$p/$part-tip.json"
+        done
+        jq -n --arg h "$hash_c" '{recipe: "stand-in of a curve", network: "preprod", part: "retained-points", status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", intervals: [{name: "every-block", storage_bytes_per_day: 20000000000}, {name: "every-10-blocks", storage_bytes_per_day: 10000000000}, {name: "every-hour", storage_bytes_per_day: 5000000000}, {name: "every-epoch", storage_bytes_per_day: 1000000000}]}' >"$p/retained-points-curve.json"
+        jq -n '{sizes: [{name: "small", cpus: 8, ram_bytes: 34359738368, disk_bytes: 300000000000}, {name: "medium", cpus: 16, ram_bytes: 68719476736, disk_bytes: 600000000000}]}' >"$w/sizes.json"
+        bash scripts/fits.sh preprod "$w/sizes.json"
+        r=$p/fits.json
+        jq -e '
+          def cfg($c; $i; $d): .configurations[] | select(.components == $c and .retention == {interval: $i, days: $d});
+          .part == "fits" and .hardware == "fixture-host" and (.chain_point.slot == 25000)
+          and ([.targets[].name] == ["measuring host", "small", "medium"])
+          and (cfg(["address-tree", "archive-database", "retained-points"]; "every-hour"; 7)
+               | .disk_bytes == 335000000000 and .complete == true and has("memory_bytes") == false and .memory_missing == ["archive-database"]
+                 and (.verdicts | map({key: .target, value: .disk}) | from_entries) == {"measuring host": "fits", "small": "exceeds", "medium": "fits"}
+                 and ([.verdicts[].memory] | all(. == "not established: archive-database not measured")))
+          and (.parts | map(select(.name == "archive-database")) | .[0] | .disk_bytes == 200000000000 and (.disk_source | test("on disk")))
+          and (.parts | map(select(.name == "address-tree")) | .[0] | .disk_source | test("du -sb"))
+          and (cfg(["address-tree", "archive-database", "retained-points"]; "every-block"; 30)
+               | .disk_bytes == 900000000000 and (.verdicts | map({key: .target, value: .disk}) | from_entries) == {"measuring host": "exceeds", "small": "exceeds", "medium": "exceeds"})
+          and (cfg(["address-tree"]; "none"; 0) | .disk_bytes == 100000000000)
+          and ([.configurations[] | select(.components | index("asset-tree"))] | length > 0)
+          and ([.configurations[] | select(.components | index("asset-tree")) | .complete == false and (has("disk_bytes") | not) and ([.verdicts[].disk] | unique) == ["not established: asset-tree not measured"]] | all)' "$r" >/dev/null
+        # the memory of the archive is measured: the sum of the memory of every component is a total, and it is compared
+        jq '. + {rss_kb: 39062500}' "$p/archive-index-tip.json" >"$w/ai.json" && cp "$w/ai.json" "$p/archive-index-tip.json"
+        bash scripts/fits.sh preprod "$w/sizes.json"
+        jq -e '
+          .configurations[] | select(.components == ["address-tree", "archive-database", "retained-points"] and .retention == {interval: "every-hour", days: 7})
+          | .memory_bytes == 50000000000 and (has("memory_missing") | not)
+            and (.verdicts | map({key: .target, value: .memory}) | from_entries) == {"measuring host": "exceeds", "small": "exceeds", "medium": "fits"}' "$r" >/dev/null
+        echo "ok   fits sums the components, flags what exceeds a named size, and never counts a missing component as zero"
+        refuses fits-unknown-sizes-file bash scripts/fits.sh preprod "$w/nothing.json"
+        cp "$p/archive-index-tip.json" "$w/ac.keep"
+        jq --arg d "$hash_d" '.chain_point.block_hash = $d' "$w/ac.keep" >"$p/archive-index-tip.json"
+        if bash scripts/fits.sh preprod "$w/sizes.json" 2>"$w/err"; then echo "FAIL fits took two results that name one slot with different block hashes" >&2; exit 1; fi
+        grep -qF "slot 25000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
+        cp "$w/ac.keep" "$p/archive-index-tip.json"
+        # a result with the logical bytes of the columns and no size on disk is not a size: the configuration has no disk total
+        jq 'del(.directory_bytes)' "$w/ac.keep" >"$p/archive-index-tip.json"
+        bash scripts/fits.sh preprod "$w/sizes.json"
+        jq -e '[.configurations[] | select(.components | index("archive-database")) | .complete == false and (has("disk_bytes") | not) and .disk_missing == ["archive-database"]] | all' "$r" >/dev/null
+        cp "$w/ac.keep" "$p/archive-index-tip.json"
+        bash scripts/fits.sh preprod "$w/sizes.json"
+        echo "ok   fits takes the size on disk of the archive, never the logical bytes of its columns, and names the source of each figure"
+        refuses fits-invalid-network bash scripts/fits.sh ../preprod "$w/sizes.json"
+        mv "$p/archive-index-tip.json" "$w/ai.moved"
+        bash scripts/fits.sh preprod "$w/sizes.json"
+        jq -e '[.configurations[] | select(.components | index("archive-database")) | .complete == false and (has("disk_bytes") | not)] | all' "$r" >/dev/null
+        echo "ok   fits without a measured component leaves its configurations unestablished"
+        mv "$w/ai.moved" "$p/archive-index-tip.json"
+        echo "ok   recipes-final-report"
         )
         echo "recipes-on-fixtures: all fixture cases behave as stated"
       '';

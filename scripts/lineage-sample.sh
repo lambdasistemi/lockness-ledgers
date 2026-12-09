@@ -22,7 +22,7 @@ network=${1:-}
 policy=${2:-}
 check_network "$network"
 [[ $policy =~ ^[0-9a-f]{56}$ ]] || die "the policy is 56 hexadecimal digits"
-data=$root/$network/archive
+data=$(archive_dir "$network")
 [[ -d $data/db ]] || die "no archive database at $data/db"
 hardware=$(hardware_id)
 

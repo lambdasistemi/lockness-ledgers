@@ -6,7 +6,7 @@
 #
 # A service whose /ready answers ready: true yields status measured: the size of
 # its database directory, the resident memory of the recorded service process
-# (its pid and start time must match run.env), and the number of UTxO changes it
+# (its pid and start time must match run.env: the restart's, when the run record names one), and the number of UTxO changes it
 # reports. All of them are read between two reads of the block the service last
 # processed; when that block differs the reads are repeated (TIP_ATTEMPTS, default
 # 5) and, if it never holds still, no result is written. The chain point of the
@@ -43,16 +43,27 @@ else
   [[ -d $base/db ]] || die "no database directory at $base/db"
   pid=$(sed -n 's/^pid=//p' "$base/run.env")
   started=$(sed -n 's/^proc_start=//p' "$base/run.env")
+  which=first
+  # a run that was stopped and started again is served by the process its run record names as the restart
+  restart_pid=$(sed -n 's/^restart_pid=\([0-9][0-9]*\).*/\1/p' "$base/run.env" | head -n 1)
+  restart_started=$(sed -n 's/.*restart_proc_start=\([0-9][0-9]*\).*/\1/p' "$base/run.env" | head -n 1)
+  if [[ -n $restart_pid && -n $restart_started ]]; then
+    pid=$restart_pid
+    started=$restart_started
+    which=restart
+  fi
   [[ $pid =~ ^[0-9]+$ && $started =~ ^[0-9]+$ ]] || die "$base/run.env records no process"
   attempts=${TIP_ATTEMPTS:-5}
   stable=0
   for ((i = 1; i <= attempts; i++)); do
     before=$(service_point "$api")
-    db_bytes=$(du -sb "$base/db" | cut -f1)
+    du_line=$(du -sb "$base/db")
+    db_bytes=$(cut -f1 <<<"$du_line")
     [[ $(awk '{print $22}' "$proc/$pid/stat" 2>/dev/null) == "$started" ]] ||
       die "process $pid is not the service this run recorded"
     rss_kb=$(awk '/^VmRSS/ { print $2 }' "$proc/$pid/status")
     hwm_kb=$(awk '/^VmHWM/ { print $2 }' "$proc/$pid/status")
+    status_lines=$(grep -E '^(VmRSS|VmHWM):' "$proc/$pid/status")
     metrics=$(api_json "$api/metrics")
     after=$(service_point "$api")
     if [[ $before == "$after" ]]; then
@@ -62,12 +73,28 @@ else
   done
   [[ $stable == 1 ]] || die "the tip moved during each of $attempts attempts; no footprint recorded"
   [[ $rss_kb =~ ^[0-9]+$ && $hwm_kb =~ ^[0-9]+$ ]] || die "process $pid reports no resident memory"
+  # the raw readings the figures are taken from, kept as one file named by its hash in the result
+  {
+    printf 'process: %s pid %s proc_start %s\n' "$which" "$pid" "$started"
+    printf '%s\n' "$status_lines"
+    printf 'du -sb of the database directory: %s\n' "$du_line"
+    printf 'point read before: %s\n' "$before"
+    printf 'point read after: %s\n' "$after"
+    printf 'metrics utxoChangesCount: %s\n' "$(jq -c '.utxoChangesCount' <<<"$metrics")"
+  } >"$stage/address-tree-tip-readings.txt"
+  readings=1
+  raw_json=$(jq -n --arg sha "$(sha256sum "$stage/address-tree-tip-readings.txt" | cut -d' ' -f1)" '[{file: "address-tree-tip-readings.txt", sha256: $sha}]')
   result=$(jq -n --arg network "$network" --arg hardware "$hardware" --argjson point "$before" \
-    --argjson db "$db_bytes" --argjson rss "$rss_kb" --argjson hwm "$hwm_kb" --argjson pid "$pid" --argjson metrics "$metrics" '
+    --argjson db "$db_bytes" --argjson rss "$rss_kb" --argjson hwm "$hwm_kb" --argjson pid "$pid" --argjson started "$started" --arg which "$which" --argjson metrics "$metrics" --argjson raw "$raw_json" '
     {recipe: "tip-footprint \($network)", network: $network, part: "address-tree", status: "measured",
-     chain_point: $point, hardware: $hardware, db_bytes: $db, rss_kb: $rss, hwm_kb: $hwm, process_id: $pid}
+     chain_point: $point, hardware: $hardware, db_bytes: $db, rss_kb: $rss, hwm_kb: $hwm, process_id: $pid, process: {which: $which, pid: $pid, proc_start: $started}, raw: $raw}
     + (if ($metrics.utxoChangesCount | type) == "number" then {utxo_changes_count: $metrics.utxoChangesCount} else {} end)')
 fi
 
 jq -S . <<<"$result" >"$stage/address-tree-tip.json"
-publish "$network" "$stage" address-tree-tip.json
+if [[ ${readings:-0} == 1 ]]; then
+  publish "$network" "$stage" address-tree-tip-readings.txt address-tree-tip.json
+else
+  publish "$network" "$stage" address-tree-tip.json
+  rm -f "$results/$network/address-tree-tip-readings.txt"
+fi

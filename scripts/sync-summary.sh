@@ -73,6 +73,91 @@ raw_list() {
   done | jq -s .
 }
 
+
+# Phase times and the readiness time are published only for a sync with exactly one recorded start of the service:
+# the starts are counted in the log and in the run record (its first start and each restart), and a stop, a restart
+# or a file of restart samples counts as a second start. With more than one start the restore, replay and readiness
+# cells read exactly "pending (sync restarted; phase times not measured)"; with none recorded they read exactly
+# "pending (no start record; phase times not measured)". The stop and the restart as the run record states them, the
+# number of starts and the point of the first sample that read ready are published as observations. The log is read
+# once, by one pass, for the lines that show a start of the service; the service itself is not read.
+starts=0
+if [[ -s $base/sync.log ]]; then
+  starts=$(awk -v out="$stage/address-tree-starts.log" '/Starting up Cardano UTxO CSMT client/ { n++; print > out } END { print n + 0 }' "$base/sync.log")
+fi
+recorded=$(grep -cE '^(start_utc|restart_utc)=' "$run_env" || true)
+(( recorded > starts )) && starts=$recorded
+if grep -qE '^(stopped_utc|restart_utc|restart_pid)=' "$run_env" || [[ -s $base/samples-restart.tsv ]]; then
+  (( starts > 1 )) || starts=2
+fi
+if (( starts != 1 )); then
+  if (( starts == 0 )); then pending_reason="no start record; phase times not measured"; else pending_reason="sync restarted; phase times not measured"; fi
+  raw_files=(address-tree-run.env address-tree-samples.tsv)
+  [[ ! -s $stage/address-tree-starts.log ]] || raw_files+=(address-tree-starts.log)
+  stopped=$(sed -n 's/^stopped_utc=\([^ ]*\).*/\1/p' "$run_env" | head -n 1)
+  stop_end=$(sed -n 's/^end_utc=//p' "$run_env" | head -n 1)
+  restarted=$(sed -n 's/^restart_utc=//p' "$run_env" | head -n 1)
+  if [[ -s $base/samples-restart.tsv ]]; then
+    cp "$base/samples-restart.tsv" "$stage/address-tree-samples-restart.tsv"
+    raw_files+=(address-tree-samples-restart.tsv)
+    point_row=$(jq -Rs '
+      def n: try tonumber catch null;
+      split("\n")[1:] | map(select(length > 0) | split("\t")) | map({
+        utc: .[0], elapsed_s: (.[1] | n), db_bytes: (.[4] | n),
+        ready: (try (.[6] | fromjson) catch null), last_block_point: (.[7] // "-")})
+      | map(select(.ready.ready == true)) | first // empty' -c "$stage/address-tree-samples-restart.tsv")
+    [[ -n $point_row ]] || die "no sample after the restart reads ready"
+  else
+    # no sample of the restarted process: the point is the last of the first process
+    point_row=$(jq -c 'map(select((.ready.processedSlot | type) == "number")) | last // empty' <<<"$rows")
+    [[ -n $point_row ]] || die "a restart is evidenced, there are no restart samples and no sample of the first run with a processed slot"
+  fi
+  slot=$(jq -e '.ready.processedSlot | numbers' <<<"$point_row") || die "the sample that gives the point carries no processed slot"
+  point=$(jq -ce --argjson s "$slot" '
+    .last_block_point | capture("^(?<block_hash>[0-9a-f]{64})@(?<slot>[0-9]+)$") | .slot |= tonumber | select(.slot == $s)' \
+    <<<"$point_row" 2>/dev/null || true)
+  point_source=sample
+  # the retained listing, copied once; when it names the slot it must name the block of the sample
+  listed=
+  for listing in "$base"/merkle-roots-*.json; do
+    [[ -s $listing ]] || continue
+    cp "$listing" "$stage/address-tree-merkle-roots.raw"
+    listed=$(jq -ce --argjson s "$slot" 'map(select(.slotNo == $s)) | first | {slot: .slotNo, block_hash: .blockHash} | select(.block_hash != null)' \
+      "$stage/address-tree-merkle-roots.raw" 2>/dev/null || true)
+    [[ -n $listed ]] && break
+    rm -f "$stage/address-tree-merkle-roots.raw"
+  done
+  if [[ -n $point && -n $listed && $(jq -r .block_hash <<<"$point") != "$(jq -r .block_hash <<<"$listed")" ]]; then
+    die "slot $slot is named by two sources with different block hashes: the sample $(jq -r .block_hash <<<"$point"), the retained listing $(jq -r .block_hash <<<"$listed")"
+  fi
+  if [[ -z $point && -n $listed ]]; then
+    point=$listed
+    point_source=retained-listing
+  fi
+  [[ ! -s $stage/address-tree-merkle-roots.raw ]] || raw_files+=(address-tree-merkle-roots.raw)
+  [[ -n $point ]] || die "the sample at slot $slot records no block hash for that slot and no retained listing holds it"
+  raw_json=$(raw_list)
+  result=$(jq -n \
+    --arg network "$network" --arg hardware "$hardware" --arg start "$start_utc" --arg source "$point_source" --argjson raw "$raw_json" \
+    --argjson point "$point" --argjson service "$service" --argjson r "$point_row" --argjson starts "$starts" \
+    --arg pending_reason "$pending_reason" --arg stopped "$stopped" --arg stop_end "$stop_end" --arg restarted "$restarted" --argjson restart_samples "$([[ -s $base/samples-restart.tsv ]] && echo true || echo false)" '
+    "pending (\($pending_reason))" as $pending
+    | {recipe: "sync-summary \($network)", network: $network, part: "address-tree", status: "measured",
+       chain_point: $point, chain_point_source: $source, raw: $raw, hardware: $hardware, service: $service, started_utc: $start,
+       pending_reason: $pending_reason,
+       phases: [{name: "restore", status: $pending}, {name: "replay", status: $pending}, {name: "readiness", status: $pending}],
+       observations: ({service_starts: $starts}
+         + (if $stopped != "" then {stopped_utc: $stopped, stop_ended_utc: $stop_end} else {} end)
+         + (if $restarted != "" then {restarted_utc: $restarted} else {} end)
+         + (if $restart_samples and $r.ready.ready == true then {first_ready_utc: $r.utc, first_ready_processed_slot: $r.ready.processedSlot} else {} end))}
+    + (if ($r.db_bytes | type) == "number" then {db_bytes: $r.db_bytes} else {} end)')
+  jq -S . <<<"$result" >"$stage/address-tree-sync.json"
+  publish "$network" "$stage" "${raw_files[@]}" address-tree-sync.json
+  rm -f "$results/$network/address-tree-block-listing.raw" "$results/$network/address-tree-phases.log"
+  [[ -s $stage/address-tree-merkle-roots.raw ]] || rm -f "$results/$network/address-tree-merkle-roots.raw"
+  exit 0
+fi
+
 ready_index=$(jq 'map(.ready.ready == true) | index(true)' <<<"$rows")
 raw_files=(address-tree-run.env address-tree-samples.tsv)
 listing_used=0

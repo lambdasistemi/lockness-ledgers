@@ -61,3 +61,7 @@ archive-fetch-sample network n:
 # Walk, read back and replay the lineages of a policy
 lineage-sample network policy:
     bash scripts/lineage-sample.sh {{network}} {{policy}}
+
+# Which configurations fit on the measuring host and on the machines of a sizes file
+fits network sizes:
+    bash scripts/fits.sh {{network}} {{sizes}}
