@@ -107,6 +107,8 @@ data TxFact = TxFact
     , tfCollateralReturn :: Maybe OutputFact
     , tfMint :: [AssetId]
     -- ^ Assets named by the mint field, minted or burned.
+    , tfBurned :: [AssetId]
+    -- ^ Those of them whose quantity in the mint field is negative.
     , tfBytes :: ByteString
     -- ^ The transaction as the block carries it.
     }

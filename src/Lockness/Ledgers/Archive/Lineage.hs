@@ -30,7 +30,7 @@ module Lockness.Ledgers.Archive.Lineage
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.List (sort)
+import Data.List (sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
@@ -216,6 +216,10 @@ data ReplayIssue
       ReplayGap AssetId TxId
     | -- | A transaction of an asset is not valid.
       ReplayInvalid AssetId TxId
+    | -- | The first indexed transaction of an asset does not mint it: no valid
+      -- transaction with a positive quantity in its mint field; the replay
+      -- began after the mint, or the index lacks it.
+      ReplayNoMint AssetId TxId
     deriving stock (Eq, Show)
 
 -- | A replay of every transaction of every asset of a policy.
@@ -229,10 +233,12 @@ data ReplaySummary = ReplaySummary
     }
     deriving stock (Eq, Show)
 
-{- | Fetch every transaction that moved any asset of a policy, in slot
-order, and check that each one after the first of its asset spends an
-output of an earlier one that carries the asset. The replay is complete
-only when every fetch succeeded and every link holds.
+{- | Fetch every transaction that moved any asset of a policy, put them in
+the order of the chain (slot, then position in the block), and check that
+the first of each asset mints it and that each one after it spends an
+output of an earlier one that carries the asset, or mints more. The replay
+is complete only when every fetch succeeded, the first transaction of every
+asset mints it and every link holds.
 -}
 replayLineageSet
     :: ArchiveReader
@@ -265,32 +271,37 @@ replayLineageSet reader node policy = do
             , rsSeconds = t1 - t0
             }
   where
-    replayAsset (asset, moves) = go asset (map snd moves) [] [] 0
-    go _ [] _ issues bytes = pure (reverse issues, bytes)
-    go asset (txId : rest) earlier issues bytes = do
-        fetched <- fetchTransaction reader node txId
-        case fetched of
-            Left refusal ->
-                go asset rest earlier (ReplayRefused txId refusal : issues) bytes
-            Right tx -> do
-                let fact = ftxFact tx
-                    carried =
-                        [ OutputRef (tfId f) ix
-                        | f <- earlier
-                        , (ix, o) <- zip [0 ..] (tfOutputs f)
-                        , asset `elem` ofAssets o
-                        ]
-                    linked = any (`elem` carried) (tfInputs fact)
-                    minted = asset `elem` tfMint fact
-                    problems =
-                        [ReplayInvalid asset txId | not (ftxValid tx)]
-                            <> [ReplayGap asset txId | not (null earlier), not linked, not minted]
-                go
-                    asset
-                    rest
-                    (fact : earlier)
-                    (reverse problems <> issues)
-                    (bytes + BS.length (ftxBytes tx))
+    replayAsset (asset, moves) = do
+        fetched <-
+            mapM
+                (\(_, txId) -> (,) txId <$> fetchTransaction reader node txId)
+                moves
+        let refused = [ReplayRefused txId refusal | (txId, Left refusal) <- fetched]
+            ordered = sortOn chainOrder [tx | (_, Right tx) <- fetched]
+        pure
+            ( refused <> checkLinks asset (null refused) ordered []
+            , sum (BS.length . ftxBytes <$> ordered)
+            )
+    chainOrder tx = (tlSlot (ftxLocation tx), tlPosition (ftxLocation tx))
+    checkLinks _ _ [] _ = []
+    checkLinks asset whole (tx : rest) earlier =
+        let fact = ftxFact tx
+            txId = tfId fact
+            carried =
+                [ OutputRef (tfId f) ix
+                | f <- earlier
+                , (ix, o) <- zip [0 ..] (tfOutputs f)
+                , asset `elem` ofAssets o
+                ]
+            linked = any (`elem` carried) (tfInputs fact)
+            minted =
+                ftxValid tx
+                    && asset `elem` tfMint fact
+                    && asset `notElem` tfBurned fact
+         in [ReplayInvalid asset txId | not (ftxValid tx)]
+                <> [ReplayNoMint asset txId | null earlier, whole, not minted]
+                <> [ReplayGap asset txId | not (null earlier), not linked, not minted]
+                <> checkLinks asset whole rest (fact : earlier)
 
 {- | Of two reasons a transaction was not given, the one that says more:
 a transaction the index does not hold may be any unrelated input, a block

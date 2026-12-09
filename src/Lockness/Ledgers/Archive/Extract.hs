@@ -225,6 +225,7 @@ byronTx tx =
         , tfOutputs = zipWith (byronOutput txId) [0 ..] (toList outs)
         , tfCollateralReturn = Nothing
         , tfMint = []
+        , tfBurned = []
         , tfBytes = BL.toStrict (serializeTx tx)
         }
   where
@@ -257,6 +258,7 @@ byronOutput txId ix out@(ByronUTxO.TxOut address _) =
 data EraOps era = EraOps
     { eoAssets :: Ledger.TxOut era -> [AssetId]
     , eoMint :: Ledger.TxBody TopTx era -> [AssetId]
+    , eoBurned :: Ledger.TxBody TopTx era -> [AssetId]
     , eoValid :: Ledger.Tx TopTx era -> Bool
     , eoCollateral :: Ledger.TxBody TopTx era -> [TxIn.TxIn]
     , eoCollateralReturn
@@ -269,6 +271,7 @@ shelleyOps =
     EraOps
         { eoAssets = const []
         , eoMint = const []
+        , eoBurned = const []
         , eoValid = const True
         , eoCollateral = const []
         , eoCollateralReturn = const Nothing
@@ -283,6 +286,7 @@ maryOps =
             let MaryValue _ assets = out ^. valueTxOutL
              in assetIds assets
         , eoMint = \body -> assetIds (body ^. mintTxBodyL)
+        , eoBurned = \body -> burnedIds (body ^. mintTxBodyL)
         }
 
 alonzoOps
@@ -304,6 +308,17 @@ babbageOps =
         { eoCollateralReturn = \body ->
             strictMaybeToMaybe (body ^. collateralReturnTxBodyL)
         }
+
+-- | The assets of a mint field whose quantity is negative.
+burnedIds :: MultiAsset -> [AssetId]
+burnedIds assets =
+    [ AssetId
+        (hashToBytes policy)
+        (SBS.fromShort (assetNameBytes name))
+    | (PolicyID (ScriptHash policy), name, quantity) <-
+        flattenMultiAsset assets
+    , quantity < 0
+    ]
 
 assetIds :: MultiAsset -> [AssetId]
 assetIds assets =
@@ -337,6 +352,7 @@ ledgerTx ops tx =
             ledgerOutput @era ops txId outputCount returnSpan
                 <$> eoCollateralReturn ops body
         , tfMint = eoMint ops body
+        , tfBurned = eoBurned ops body
         , tfBytes = serialize' (eraProtVerLow @era) tx
         }
   where

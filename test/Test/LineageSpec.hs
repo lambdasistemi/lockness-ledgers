@@ -14,7 +14,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as Base16
 import Data.Map.Strict qualified as Map
-import Database.KV.Transaction (insert)
+import Database.KV.Transaction (delete, insert)
 import Lockness.Ledgers.Archive.Columns
 import Lockness.Ledgers.Archive.Fetch
 import Lockness.Ledgers.Archive.Lineage
@@ -47,6 +47,8 @@ token =
 spec :: Spec
 spec = describe "lineage walks, readbacks and replays" $ do
     fixtures <- runIO (mapM fixture blocksOfLineage)
+    burnFx <- runIO (fixture "babbage-burn")
+    chained <- runIO (fixture "lineage-4")
     records <- runIO recorded
     let node = fakeNode records fixtures
         txsOf fx = exTxs (expectedOf fx)
@@ -85,6 +87,30 @@ spec = describe "lineage walks, readbacks and replays" $ do
             , any carries (etOutputs t)
                 || any (\(p, n, _) -> (p, n) == token) (etMint t)
             ]
+        -- an archive of the block with only the asset movements given kept:
+        -- every other asset movement of the block is taken out of the index
+        onlyKeys fx kept action =
+            withTempDirectory $ \dir -> do
+                let slot = bpSlot (rcPoint (records Map.! fxName fx))
+                    keysOf t =
+                        [ (etId t, p, n)
+                        | (p, n) <-
+                            concatMap
+                                eoAssets
+                                ( if etValid t
+                                    then etOutputs t
+                                    else maybe [] pure (etCollateralReturn t)
+                                )
+                                <> [(p, n) | etValid t, (p, n, _) <- etMint t]
+                        ]
+                withArchiveHandle (dir </> "db") noFilters 2160 $ \handle -> do
+                    applyBlocks handle False [fx]
+                    ahRead handle $
+                        forM_ (concatMap keysOf (txsOf fx)) $ \key@(txid, p, n) ->
+                            if key `elem` kept
+                                then pure ()
+                                else delete AssetTxsCol (AssetTxKey p n slot (TxId txid))
+                withArchiveReader (dir </> "db") action
         withLineage action =
             withTempDirectory $ \dir -> do
                 withArchiveHandle (dir </> "db") noFilters 2160 $ \handle ->
@@ -237,6 +263,71 @@ spec = describe "lineage walks, readbacks and replays" $ do
                         (unhex "00000000000000000000000000000000000000000000000000000001")
                 rsComplete summary `shouldBe` False
                 rsTransactions summary `shouldBe` 0
+        it
+            "is not complete when the index begins after the mint, and names the first transaction it holds"
+            $ withTempDirectory
+            $ \dir -> do
+                let (mintTx, firstKept) = (head' movers, movers !! 1)
+                withArchiveHandle (dir </> "db") noFilters 2160 $ \handle -> do
+                    applyBlocks handle False fixtures
+                    ahRead handle $
+                        delete
+                            AssetTxsCol
+                            ( uncurry
+                                AssetTxKey
+                                token
+                                (slotOfTx (etId mintTx))
+                                (TxId (etId mintTx))
+                            )
+                withArchiveReader (dir </> "db") $ \reader -> do
+                    summary <- replayLineageSet reader node (fst token)
+                    rsComplete summary `shouldBe` False
+                    rsIssues summary
+                        `shouldBe` [ReplayNoMint (uncurry AssetId token) (TxId (etId firstKept))]
+        it "takes a first transaction that burns the asset for no mint" $ do
+            let burns =
+                    [ (t, p, n)
+                    | t <- txsOf burnFx
+                    , etValid t
+                    , (p, n, True) <- etMint t
+                    ]
+            burns `shouldSatisfy` (not . null)
+            let (burner, bp, bn) = head' burns
+            onlyKeys burnFx [(etId burner, bp, bn)] $ \reader -> do
+                summary <- replayLineageSet reader (fakeNode records [burnFx]) bp
+                rsComplete summary `shouldBe` False
+                rsIssues summary
+                    `shouldBe` [ReplayNoMint (AssetId bp bn) (TxId (etId burner))]
+        it
+            "orders two moves of one block by their positions and not by their identifiers"
+            $ do
+                let txs = txsOf chained
+                    -- the second of two transactions of one block spends an
+                    -- output of the first that carries an asset, and the
+                    -- second carries it on; the identifier of the first is
+                    -- the greater
+                    pairs =
+                        [ (a, b, p, n)
+                        | (i, a) <- zip [0 :: Int ..] txs
+                        , (j, b) <- zip [0 ..] txs
+                        , i < j
+                        , etValid a
+                        , etValid b
+                        , (txid, ix) <- etInputs b
+                        , txid == etId a
+                        , (p, n) <- eoAssets (etOutputs a !! fromIntegral ix)
+                        , any (((p, n) `elem`) . eoAssets) (etOutputs b)
+                        , etId a > etId b
+                        ]
+                pairs `shouldSatisfy` (not . null)
+                let (first', second', p, n) = head' pairs
+                onlyKeys chained [(etId first', p, n), (etId second', p, n)] $ \reader -> do
+                    summary <- replayLineageSet reader node p
+                    -- by position the first begins and the second follows it;
+                    -- by identifier the second would begin and the first
+                    -- would be a gap
+                    rsIssues summary
+                        `shouldBe` [ReplayNoMint (AssetId p n) (TxId (etId first'))]
   where
     head' (x : _) = x
     head' [] = error "head'"

@@ -43,7 +43,7 @@ just lineage-sample <network> <policy>
 
 Each recipe takes the executable from `ARCHIVE_SCAN` (default `nix run .#archive-scan --`), keeps its data under `/srv/prod-hot/lockness-sizing/<network>/archive/` and writes its result under `docs/results/<network>/` with the chain point, the hardware reference and the raw observations it summarises. A refusal writes nothing. The recipes refuse an unknown network, a failed scanner, a scan that did not reach the tip and a data volume below 30 GiB free.
 
-A rerun of `archive-scan` resumes from the newest committed block. The first launch records its command line in `run.env`, and every later launch runs exactly that command: another policy or window is refused by the recipe. A database created with a configuration record also refuses, in the scanner, a run that differs in start point, policies or window. A database written by an earlier build has no record, gets none written, and is resumed as it stands. The free space of the volume is read again after the scanner exits, and nothing is published when it is below the floor.
+A rerun of `archive-scan` resumes from the newest committed block. The first launch records its command line in `run.env`, and every later launch runs exactly that command: another policy or window is refused by the recipe. A database created by a build that writes a configuration record also refuses, in the scanner, a run that differs in start point, policies or window. A database written by an earlier build, such as the running mainnet scan, has no record, gets none written, and is resumed as it stands; there the recipe is what keeps the policy and the window as launched. The free space of the volume is read again after the scanner exits, and nothing is published when it is below the floor.
 
 ## Coverage and what the tests read
 
@@ -58,7 +58,7 @@ The tests read real blocks fetched from the preprod node (and, for Byron transac
 | after a rollback no column, no file holds anything above the point; the state equals one that never saw the displaced blocks | `Test.ScanSpec`, `Test.StreamSpec` |
 | a stop at any point, a torn write included, is repaired at the next start | `Test.ScanSpec`, restart cases |
 | the change stream and the statistics agree with the blocks; the list of live outputs is the unspent outputs of the window | `Test.StreamSpec` |
-| a walk reaches the mint, or stops with its reason; a replay is complete only when every fetch and every link holds | `Test.LineageSpec` |
+| a walk reaches the mint, or stops with its reason; a replay is complete only when every fetch holds, the first transaction of every asset, in the order of the chain (slot, then position in the block), mints it with a valid transaction and a positive quantity, and every later one spends an output of an earlier one that carries the asset or mints more | `Test.LineageSpec` |
 
 ## What it refuses, and what it never does
 
@@ -73,3 +73,4 @@ The tests read real blocks fetched from the preprod node (and, for Byron transac
 - Node-to-client gives no random block access: a fetch opens a chain-sync session at the block before the wanted one, and its time includes the connection.
 - The sizes are the bytes of the encoded keys and values, before RocksDB compresses them; the size of the database directory is reported beside them.
 - The output size is the span of the output in the block's body; for Byron it is the ledger's own encoding.
+- The time of a fetch is split into three stages, each ending after its work has been done: the index read, the block read from the node (which includes the connection), and the extraction of the transaction from the block, including its identifier and bytes.

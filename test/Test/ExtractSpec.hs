@@ -65,6 +65,8 @@ spec = describe "block extraction" $ do
                                ]
                 Set.fromList [(aiPolicy a, aiName a) | a <- tfMint got]
                     `shouldBe` Set.fromList [(p, n) | (p, n, _) <- etMint want]
+                Set.fromList [(aiPolicy a, aiName a) | a <- tfBurned got]
+                    `shouldBe` Set.fromList [(p, n) | (p, n, True) <- etMint want]
                 tfBytes got `shouldBe` etBytes want
     forM_
         [
