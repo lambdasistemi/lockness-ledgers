@@ -84,7 +84,7 @@ raw_list() {
 starts=0
 if [[ -s $base/sync.log ]]; then
   starts=$(awk -v out="$stage/address-tree-phases.log" '
-    /Starting up Cardano UTxO CSMT client/ { n++ }
+    /Starting up Cardano UTxO CSMT client/ { n++; print > out }
     /phase=/ { p = $0; sub(/.*phase=/, "", p); if (p != last) { print > out; last = p } }
     END { print n + 0 }' "$base/sync.log")
 fi
@@ -102,15 +102,25 @@ if [[ $restart_evidence == 1 ]]; then
   raw_files=(address-tree-run.env address-tree-samples.tsv)
   [[ -s $stage/address-tree-phases.log ]] || die "$base/sync.log records no phase"
   raw_files+=(address-tree-phases.log)
-  # <utc>\t<phase> of each change, the time cut to the second
-  changes=$(sed -n 's/^\[\([0-9-]*\) \([0-9:]*\)[0-9.]*\].*phase=\(.*\)$/\1T\2Z\t\3/p' "$stage/address-tree-phases.log")
-  change_after() {  # <phase> <not before> <not after>: the first change to <phase> in the window
-    awk -F'\t' -v p="$1" -v lo="$2" -v hi="$3" '$1 >= lo && $1 <= hi && $2 == p { print $1; exit }' <<<"$changes"
+  # <utc>\t<phase>\t<process> of each change, the time cut to the second; the process counts the starts of the service before the line
+  changes=$(awk '
+    /Starting up Cardano UTxO CSMT client/ { proc++; next }
+    /phase=/ { t = substr($1, 2) "T" substr($2, 1, 8) "Z"; p = $0; sub(/.*phase=/, "", p); print t "\t" p "\t" proc + 0 }' "$stage/address-tree-phases.log")
+  # each stay in Restoring up to the next Following: <n>\t<start>\t<end>\t<bounded|pending>; it is bounded only when both lines belong to one process
+  stays=$(awk -F'\t' '
+    function emit(state) { n++; printf "%d\t%s\t%s\t%s\n", n, s, e, state }
+    $2 == "Restoring" { if (open) { e = "-"; emit("pending") } s = $1; sp = $3; open = 1; next }
+    $2 == "Following" && open { e = $1; emit(($3 == sp) ? "bounded" : "pending"); open = 0 }
+    END { if (open) { e = "-"; emit("pending") } }' <<<"$changes")
+  [[ -n $stays ]] || die "$base/sync.log shows no restore phase"
+  pending_text="pending (sync restarted; phase time not measured)"
+  stay_phase() {  # <name> <n>: the phase of a stay, with its own bounds or exactly the pending text
+    local line state s e
+    line=$(awk -F'\t' -v n="$2" '$1 == n' <<<"$stays")
+    [[ -n $line ]] || { jq -n --arg name "$1" --arg t "$pending_text" '{name: $name, status: $t}'; return; }
+    IFS=$'\t' read -r _ s e state <<<"$line"
+    if [[ $state == bounded ]]; then phase "$1" "$s" "$e"; else jq -n --arg name "$1" --arg t "$pending_text" '{name: $name, status: $t}'; fi
   }
-  far=9999-12-31T23:59:59Z
-  restore_start=$(change_after Restoring "$start_utc" "$stopped")
-  [[ -n $restore_start ]] || die "$base/sync.log shows no restore phase of the first process before the stop"
-  restore_end=$(change_after Following "$restore_start" "$stopped")
   secs() { date -u -d "$1" +%s; }
   phase() {  # <name> <start> <end> [extra json]
     local extra=${4:-}
@@ -118,19 +128,11 @@ if [[ $restart_evidence == 1 ]]; then
     jq -n --arg name "$1" --arg s "$2" --arg e "$3" --argjson d "$(($(secs "$3") - $(secs "$2")))" --argjson extra "$extra" \
       '{name: $name, start_utc: $s, end_utc: $e, duration_s: $d} + $extra'
   }
-  phase_list=()
-  if [[ -n $restore_end ]]; then
-    phase_list+=("$(phase restore "$restore_start" "$restore_end")")
-  else
-    phase_list+=("$(jq -n --arg s "$restore_start" '{name: "restore", start_utc: $s, status: "not completed before the stop"}')")
-  fi
+  phase_list=("$(stay_phase restore 1)")
   phase_list+=("$(phase stop "$stopped" "$stop_end")")
   if [[ -s $base/samples-restart.tsv ]]; then
     cp "$base/samples-restart.tsv" "$stage/address-tree-samples-restart.tsv"
     raw_files+=(address-tree-samples-restart.tsv)
-    replay_start=$(change_after Restoring "$restarted" "$far")
-    replay_end=$(change_after Following "${replay_start:-x}" "$far")
-    [[ -n $replay_start && -n $replay_end ]] || die "$base/sync.log has no replay phase after the restart: nothing evidences it"
     rrows=$(jq -Rs '
       def n: try tonumber catch null;
       split("\n")[1:] | map(select(length > 0) | split("\t")) | map({
@@ -174,8 +176,11 @@ if [[ $restart_evidence == 1 ]]; then
   [[ -n $point ]] || die "the sample at slot $slot records no block hash for that slot and no retained listing holds it"
   if [[ -s $base/samples-restart.tsv ]]; then
     ready_utc=$(jq -r '.utc' <<<"$ready_row")
-    phase_list+=("$(phase restart "$restarted" "$replay_start")")
-    phase_list+=("$(phase replay "$replay_start" "$replay_end")")
+    replay_start=$(awk -F'\t' '$1 == 2 { print $2 }' <<<"$stays")
+    [[ -z $replay_start ]] || phase_list+=("$(phase restart "$restarted" "$replay_start")")
+    phase_list+=("$(stay_phase replay 2)")
+    mapfile -t later < <(awk -F'\t' '$1 > 2 { print $1 }' <<<"$stays")
+    for n in "${later[@]}"; do phase_list+=("$(stay_phase "replay-$((n - 1))" "$n")"); done
     phase_list+=("$(phase first-ready "$restarted" "$ready_utc" "$(jq -n --argjson p "$point" --argjson s "$slot" '{processed_slot: $s, chain_point: $p}')")")
   fi
   phases=$(printf '%s\n' "${phase_list[@]}" | jq -s .)

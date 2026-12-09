@@ -1391,10 +1391,12 @@ let
         printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\n2026-12-08T19:09:21Z\t0\t100\t100\t10\t-\t-\t1000\t196\t{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}\n2026-12-09T01:14:28Z\t21907\t5000\t5000\t900\t-\t-\t5000\t175\t-\n' >"$b/samples.tsv"
         printf 'utc\telapsed_s\trss_kb\tcpu_ticks\tdb_bytes\tavail_gb\tready\tlast_block_point\n2026-12-09T01:29:15Z\t0\t207720\t324\t5377706749\t120\t-\t-\n2026-12-09T01:30:15Z\t60\t2344868\t11273\t2310775939\t113\t{"processedSlot":90,"ready":false,"slotsBehind":10,"tipSlot":100}\t%s@90\n2026-12-09T01:31:35Z\t140\t2400000\t12000\t2310775940\t113\t{"processedSlot":100,"ready":true,"slotsBehind":0,"tipSlot":100}\t%s@100\n2026-12-09T01:32:35Z\t200\t2400100\t12100\t2310775941\t113\t{"processedSlot":101,"ready":true,"slotsBehind":0,"tipSlot":101}\t%s@101\n' "$hash_c" "$hash_d" "$hash_e" >"$b/samples-restart.tsv"
         cat >"$b/sync.log" <<'LOG'
+        [2026-12-08 19:09:21.591023055] Starting up Cardano UTxO CSMT client...
         [2026-12-08 19:09:21.685075866] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=Synced
         [2026-12-08 19:09:22.685363336] blocks=1 utxos=1 blk/s=1 utxo/s=1 tip=N/A phase=Restoring
         [2026-12-08 19:09:23.685363336] blocks=9 utxos=9 blk/s=1 utxo/s=1 tip=N/A phase=Restoring
         [2026-12-09 00:40:58.784431583] blocks=99 utxos=99 blk/s=1 utxo/s=1 tip=N/A phase=Following
+        [2026-12-09 01:29:22.500000000] Starting up Cardano UTxO CSMT client...
         [2026-12-09 01:29:22.890305213] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=N/A
         [2026-12-09 01:29:23.890689522] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=Restoring
         [2026-12-09 01:31:03.517789724] blocks=9 utxos=9 blk/s=1 utxo/s=1 tip=N/A phase=Following
@@ -1416,7 +1418,7 @@ let
           [ "$(jq -r --arg f "$f" '.raw[] | select(.file == $f) | .sha256' "$r")" = "$(sha256sum "$w/results/preprod/$f" | cut -d' ' -f1)" ]
         done
         [ "$(jq '[.raw[].file] | sort' -c "$r")" = '["address-tree-phases.log","address-tree-run.env","address-tree-samples-restart.tsv","address-tree-samples.tsv"]' ]
-        [ "$(wc -l <"$w/results/preprod/address-tree-phases.log")" -eq 7 ]
+        [ "$(wc -l <"$w/results/preprod/address-tree-phases.log")" -eq 9 ]
         echo "ok   sync-summary publishes the phases of an interrupted sync and no total, without reading the service"
         cp "$b/run.env" "$w/run.env.keep"
         grep -v '^restart_utc=' "$w/run.env.keep" >"$b/run.env"
@@ -1424,7 +1426,9 @@ let
         cp "$w/run.env.keep" "$b/run.env"
         cp "$b/sync.log" "$w/sync.log.keep"
         grep -v '2026-12-09 01:31:03' "$w/sync.log.keep" >"$b/sync.log"
-        refuses sync-summary-replay-without-evidence bash scripts/sync-summary.sh preprod
+        bash scripts/sync-summary.sh preprod
+        jq -e '(.phases[0] | .name == "restore" and .duration_s == 19896) and (.phases[3] | .name == "replay" and .status == "pending (sync restarted; phase time not measured)" and (has("end_utc") | not) and (has("duration_s") | not)) and (has("duration_s") | not)' "$r" >/dev/null
+        echo "ok   sync-summary publishes a replay it never saw end as pending, not as a time"
         cp "$w/sync.log.keep" "$b/sync.log"
         cp "$b/samples-restart.tsv" "$w/restart.keep"
         sed -i "s/$hash_d@100/-/" "$b/samples-restart.tsv"
@@ -1440,11 +1444,28 @@ let
         grep -v '2026-12-09 00:40:58' "$w/sync.log.keep" >"$b/sync.log"
         bash scripts/sync-summary.sh preprod
         jq -e '
-          (.phases[0] | .name == "restore" and .start_utc == "2026-12-08T19:09:22Z" and .status == "not completed before the stop" and (has("end_utc") | not) and (has("duration_s") | not))
+          (.phases[0] | .name == "restore" and .status == "pending (sync restarted; phase time not measured)" and (has("end_utc") | not) and (has("duration_s") | not))
           and (.phases[3] | .name == "replay" and .end_utc == "2026-12-09T01:31:03Z" and .duration_s == 100)
           and (has("duration_s") | not) and .pending_reason == "sync interrupted; phases measured"' "$r" >/dev/null
         cp "$w/sync.log.keep" "$b/sync.log"
         echo "ok   sync-summary never ends a phase of the first process at a line of the restarted one"
+
+        # three processes: the phase seen from one process to its end has its bounds, the one cut by a restart is pending
+        {
+          printf '[2026-12-08 19:09:21.000000000] Starting up Cardano UTxO CSMT client...\n'
+          grep 'phase=' "$w/sync.log.keep" | sed -n '1,4p'
+          printf '[2026-12-09 01:29:22.500000000] Starting up Cardano UTxO CSMT client...\n[2026-12-09 01:29:22.890305213] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=N/A\n[2026-12-09 01:29:23.890689522] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=Restoring\n'
+          printf '[2026-12-09 02:00:00.100000000] Starting up Cardano UTxO CSMT client...\n[2026-12-09 02:00:00.200000000] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=N/A\n[2026-12-09 02:00:01.300000000] blocks=0 utxos=0 blk/s=0 utxo/s=0 tip=N/A phase=Restoring\n[2026-12-09 02:02:00.400000000] blocks=9 utxos=9 blk/s=1 utxo/s=1 tip=N/A phase=Following\n'
+        } >"$b/sync.log"
+        bash scripts/sync-summary.sh preprod
+        jq -e '
+          ([.phases[].name] == ["restore", "stop", "restart", "replay", "replay-2", "first-ready"])
+          and (.phases[0] | .duration_s == 19896)
+          and (.phases[3] | .status == "pending (sync restarted; phase time not measured)" and (has("duration_s") | not))
+          and (.phases[4] | .start_utc == "2026-12-09T02:00:01Z" and .end_utc == "2026-12-09T02:02:00Z" and .duration_s == 119)
+          and (has("duration_s") | not)' "$r" >/dev/null
+        cp "$w/sync.log.keep" "$b/sync.log"
+        echo "ok   sync-summary with three processes: a phase inside one process has its bounds, a phase cut by a restart is pending"
 
         # a restart recorded in the run, whatever else is missing, never takes the path that publishes a total
         r=$w/results/preprod/address-tree-sync.json
