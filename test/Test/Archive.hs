@@ -10,6 +10,7 @@ module Test.Archive
     , factsOf
     , applyBlocks
     , withTempDirectory
+    , fixtureBlocks
     , fakeNode
     , applyWithSides
     , sameLines
@@ -18,6 +19,7 @@ module Test.Archive
     , expectedOf
     ) where
 
+import Cardano.Node.Client.Types (Block)
 import Control.Exception (bracket)
 import Control.Monad (forM_)
 import Data.ByteString.Base16 qualified as Base16
@@ -25,6 +27,7 @@ import Data.ByteString.Char8 qualified as BC
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Word (Word64)
 import Database.KV.Cursor (Entry (..), firstEntry, nextEntry)
 import Database.KV.Transaction (GCompare, KV, Transaction, iterating)
 import Lockness.Ledgers.Archive.Columns (ArchiveTx, Cols (..))
@@ -187,3 +190,10 @@ fakeNode records fixtures =
                     ] of
             block : _ -> Right block
             [] -> Left (PredecessorUnknown point)
+
+-- | The blocks of fixtures, each with the slot of the last of them as the tip.
+fixtureBlocks :: [String] -> IO [(Block, Word64)]
+fixtureBlocks names = do
+    fixtures <- mapM fixture names
+    let tip = maximum [bpSlot (bfPoint (factsOf fx)) | fx <- fixtures]
+    pure [(fxBlock fx, tip) | fx <- fixtures]

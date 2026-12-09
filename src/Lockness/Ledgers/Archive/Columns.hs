@@ -27,6 +27,8 @@ module Lockness.Ledgers.Archive.Columns
     , archiveCodecs
     , archiveFamilies
     , withArchive
+    , withArchiveMeta
+    , Meta (..)
 
       -- * Rows
     , TxLocation (..)
@@ -467,7 +469,22 @@ withArchive
     :: FilePath
     -> (forall cf op. RunTransaction IO cf Cols op -> IO a)
     -> IO a
-withArchive path action =
+withArchive path action = withArchiveMeta path (\runner _ -> action runner)
+
+{- | What the typed columns do not hold: values kept under a name in the
+default column family of the database, outside the block transactions.
+-}
+data Meta = Meta
+    { metaGet :: ByteString -> IO (Maybe ByteString)
+    , metaPut :: ByteString -> ByteString -> IO ()
+    }
+
+-- | 'withArchive' with access to the named values too.
+withArchiveMeta
+    :: FilePath
+    -> (forall cf op. RunTransaction IO cf Cols op -> Meta -> IO a)
+    -> IO a
+withArchiveMeta path action =
     withDBCF path def{createIfMissing = True} archiveFamilies $ \db -> do
         runner <-
             newRunTransaction
@@ -475,4 +492,4 @@ withArchive path action =
                     db
                     (mkColumns (RocksDB.columnFamilies db) archiveCodecs)
                 )
-        action runner
+        action runner (Meta (RocksDB.get db) (RocksDB.put db))

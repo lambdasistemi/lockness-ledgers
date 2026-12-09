@@ -76,7 +76,6 @@ library
     , ouroboros-consensus:cardano
     , ouroboros-consensus:protocol
     , ouroboros-network:api
-    , process
     , rocksdb-haskell-jprupp
     , rocksdb-kv-transactions
     , rocksdb-kv-transactions:kv-transactions

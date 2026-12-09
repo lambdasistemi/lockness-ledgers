@@ -24,7 +24,12 @@ module Lockness.Ledgers.Archive.Scan
     , checkIntersection
     , validateScanConfig
     , checkFreeSpace
-    , dueForSpaceCheck
+    , freeBytesOf
+    , scanBlocks
+    , ScanRecord (..)
+    , recordOf
+    , checkScanRecord
+    , keepRecord
     , reconcileStreams
 
       -- * Applying blocks
@@ -56,14 +61,31 @@ import Control.Concurrent.STM (newTVarIO)
 import Control.Exception
     ( Exception
     , SomeException
+    , finally
     , fromException
     , throwIO
     , try
     )
-import Control.Monad (forM, forM_, unless, void, when)
+import Control.Monad (forM, forM_, replicateM, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Tracer (nullTracer)
+import Data.Binary.Get
+    ( getByteString
+    , getWord32be
+    , getWord64be
+    , getWord8
+    , runGetOrFail
+    )
+import Data.Binary.Put
+    ( putByteString
+    , putWord32be
+    , putWord64be
+    , putWord8
+    , runPut
+    )
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short qualified as SBS
 import Data.IORef
     ( IORef
@@ -72,7 +94,8 @@ import Data.IORef
     , readIORef
     , writeIORef
     )
-import Data.Maybe (isJust)
+import Data.List (intercalate)
+import Data.Maybe (isJust, isNothing)
 import Data.Set qualified as Set
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import Data.Word (Word32, Word64)
@@ -84,6 +107,11 @@ import Database.KV.Transaction
     , iterating
     , query
     )
+import Foreign.C.String (CString, withCString)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Ptr (Ptr)
+import Foreign.Storable (peekByteOff)
 import Lockness.Ledgers.Archive.Columns
     ( ArchiveTx
     , AssetTxKey (..)
@@ -91,8 +119,9 @@ import Lockness.Ledgers.Archive.Columns
     , Cols (..)
     , FilteredTx (..)
     , Inverse (..)
+    , Meta (..)
     , TxLocation (..)
-    , withArchive
+    , withArchiveMeta
     )
 import Lockness.Ledgers.Archive.Extract (extractBlockFacts)
 import Lockness.Ledgers.Archive.Stream
@@ -114,7 +143,6 @@ import Ouroboros.Network.Magic (NetworkMagic (..))
 import Ouroboros.Network.Point qualified as Network.Point
 import System.Directory (doesDirectoryExist, doesFileExist)
 import System.FilePath (takeDirectory, (</>))
-import System.Process (readProcess)
 
 -- | Where a scan of an empty database begins.
 data StartPoint
@@ -142,6 +170,8 @@ data ScanConfig = ScanConfig
     -- rollback support; earlier ones are restored without it.
     , scStopAtTip :: Bool
     , scDiskFloorBytes :: Integer
+    , scFreeBytes :: FilePath -> IO Integer
+    -- ^ The free bytes of the volume of a path that exists; 'freeBytesOf' in a real scan.
     -- ^ The scan stops when the free space of the database's volume falls below this.
     , scLog :: String -> IO ()
     }
@@ -375,6 +405,8 @@ data ArchiveHandle = ArchiveHandle
     -- ^ Undo every block above a slot.
     , ahRead :: forall a. (forall cf op. ArchiveTx cf op a) -> IO a
     -- ^ Read the columns in a transaction.
+    , ahMeta :: Meta
+    -- ^ The named values kept beside the columns.
     }
 
 {- | Open the database at a path and run an action with its handle.
@@ -387,7 +419,7 @@ withArchiveHandle
     -> (ArchiveHandle -> IO a)
     -> IO a
 withArchiveHandle path filters k action =
-    withArchive path $ \runner -> do
+    withArchiveMeta path $ \runner meta -> do
         let runTx = runTransaction runner
         engine <- newEngine runTx filters
         ref <- newIORef engine
@@ -408,6 +440,7 @@ withArchiveHandle path filters k action =
                     current <- readIORef ref
                     rollbackEngine target current >>= writeIORef ref
                 , ahRead = \q -> runTx q
+                , ahMeta = meta
                 }
 
 -- Running -------------------------------------------------------------------
@@ -427,20 +460,87 @@ block. Returns when the tip is reached if the configuration says so,
 and otherwise only when the connection ends.
 -}
 runScan :: ScanConfig -> IO ScanSummary
-runScan cfg = do
+runScan cfg = scanThrough cfg $ \session offered populated -> do
+    reached <- newIORef False
+    result <-
+        joinAttempt
+            <$> try
+                ( runChainSyncN2C
+                    (EpochSlots (scByronEpochSlots cfg))
+                    (NetworkMagic (scNetworkMagic cfg))
+                    (scSocket cfg)
+                    ( mkChainSyncN2C
+                        nullTracer
+                        nullTracer
+                        (intersector session populated)
+                        offered
+                    )
+                )
+    case result of
+        Right () -> pure False
+        Left e -> case fromException e of
+            Just ReachedTip -> writeIORef reached True >> readIORef reached
+            Nothing -> throwIO e
+
+{- | A scan over blocks given in order, each with the slot of the tip at
+the time, as the follower would apply them: the same checks, the same
+files, the same end. The blocks follow the database's newest block.
+-}
+scanBlocks :: ScanConfig -> [(Block, Word64)] -> IO ScanSummary
+scanBlocks cfg blocks = scanThrough cfg $ \session _ _ -> do
+    outcome <-
+        try $
+            forM_ blocks $ \(block, tip) ->
+                rollForwardBlock session block (Network.SlotNo tip)
+    case outcome of
+        Right () -> pure False
+        Left ReachedTip -> pure True
+
+{- | What every scan does around its source of blocks: validate and check
+the free space before anything is written, check the configuration
+against the database's record, bring the side files back to the
+committed state, run the source, check the free space once more and only
+then write the list of live outputs and report.
+-}
+scanThrough
+    :: ScanConfig
+    -> (Session -> [HeaderPoint] -> Bool -> IO Bool)
+    -> IO ScanSummary
+scanThrough cfg source = do
     either (ioError . userError) pure (validateScanConfig cfg)
-    checkFreeSpace (scDatabase cfg) (scDiskFloorBytes cfg)
+    checkFreeSpace cfg
     started <- getCurrentTime
     counters <- newIORef (Counters 0 0 0 Nothing Nothing)
-    reached <- newIORef False
-    withArchiveHandle
-        (scDatabase cfg)
-        (scFilters cfg)
-        (scSecurityParam cfg)
-        (\handle -> scanWith cfg handle counters reached)
+    reachedTip <-
+        withArchiveHandle
+            (scDatabase cfg)
+            (scFilters cfg)
+            (scSecurityParam cfg)
+            $ \handle -> do
+                points <- ahRead handle (resumePoints (scSecurityParam cfg + 1))
+                let populated = not (null points)
+                    offered
+                        | populated = headerPointOf <$> points
+                        | otherwise = [startHeaderPoint (scStart cfg)]
+                keepRecord handle populated cfg
+                reconcileStreams handle (scOutputDir cfg)
+                lastRef <- newIORef AtOrigin
+                now <- getCurrentTime
+                progress <- newIORef (now, 0)
+                streams <- openStreams (scOutputDir cfg) (scWindowStart cfg)
+                let session =
+                        Session
+                            { seConfig = cfg
+                            , seHandle = handle
+                            , seLast = lastRef
+                            , seStreams = streams
+                            , seCounters = counters
+                            , seProgress = progress
+                            }
+                source session offered populated `finally` closeStreams streams
+    checkFreeSpace cfg
     finished <- getCurrentTime
     Counters blocks txs outs first final <- readIORef counters
-    reachedTip <- readIORef reached
     let streamPath = changeStreamPath (scOutputDir cfg)
     present <- doesFileExist streamPath
     live <-
@@ -474,53 +574,6 @@ data Session = Session
     , seCounters :: IORef Counters
     , seProgress :: IORef (UTCTime, Word64)
     }
-
-scanWith
-    :: ScanConfig
-    -> ArchiveHandle
-    -> IORef Counters
-    -> IORef Bool
-    -> IO ()
-scanWith cfg handle counters reached = do
-    points <- ahRead handle (resumePoints (scSecurityParam cfg + 1))
-    let populated = not (null points)
-        offered
-            | populated = headerPointOf <$> points
-            | otherwise = [startHeaderPoint (scStart cfg)]
-    reconcileStreams handle (scOutputDir cfg)
-    lastRef <- newIORef AtOrigin
-    now <- getCurrentTime
-    progress <- newIORef (now, 0)
-    streams <- openStreams (scOutputDir cfg) (scWindowStart cfg)
-    let session =
-            Session
-                { seConfig = cfg
-                , seHandle = handle
-                , seLast = lastRef
-                , seStreams = streams
-                , seCounters = counters
-                , seProgress = progress
-                }
-    result <-
-        joinAttempt
-            <$> try
-                ( runChainSyncN2C
-                    (EpochSlots (scByronEpochSlots cfg))
-                    (NetworkMagic (scNetworkMagic cfg))
-                    (scSocket cfg)
-                    ( mkChainSyncN2C
-                        nullTracer
-                        nullTracer
-                        (intersector session populated)
-                        offered
-                    )
-                )
-    closeStreams streams
-    case result of
-        Right () -> pure ()
-        Left e -> case fromException e of
-            Just ReachedTip -> writeIORef reached True
-            Nothing -> throwIO e
 
 intersector
     :: Session
@@ -586,9 +639,6 @@ rollForwardBlock session block tip = do
     predecessor <- readIORef (seLast session)
     writeIORef (seLast session) (After point)
     unless (bfIsBoundary facts) $ do
-        applied <- cBlocks <$> readIORef (seCounters session)
-        when (dueForSpaceCheck applied) $
-            checkFreeSpace (scDatabase cfg) (scDiskFloorBytes cfg)
         sides <- appendBlock (seStreams session) facts
         ahApply
             (seHandle session)
@@ -596,6 +646,7 @@ rollForwardBlock session block tip = do
             facts
             predecessor
             sides
+        checkFreeSpace cfg
         let created = length (concatMap createdOutputs (bfTxs facts))
         modifyIORef' (seCounters session) $ \c ->
             c
@@ -660,14 +711,6 @@ predecessorOf
                 (SBS.fromShort (getOneEraHash hash))
             )
 
--- | Free bytes of the volume holding a path.
-freeBytes :: FilePath -> IO Integer
-freeBytes path = do
-    out <- readProcess "df" ["--output=avail", "-B1", path] ""
-    case lines out of
-        [_, value] | [(n, "")] <- reads value -> pure n
-        _ -> ioError (userError ("cannot read the free space of " <> path))
-
 -- | A session ends by returning or by raising; both are an outcome.
 joinAttempt
     :: Either SomeException (Either SomeException ())
@@ -722,22 +765,18 @@ validateScanConfig cfg
             "address filters need a scan from the origin: an output created at a selected address before the start point is not tracked, so the transactions that spend it would be missed"
     | otherwise = Right ()
 
--- | Refuse when the volume of a path has less free space than a floor.
-checkFreeSpace :: FilePath -> Integer -> IO ()
-checkFreeSpace path wanted = do
-    free <- freeBytes =<< nearestExisting path
-    when (free < wanted) $
+-- | Refuse when the volume of the database has less free space than the floor.
+checkFreeSpace :: ScanConfig -> IO ()
+checkFreeSpace cfg = do
+    free <- scFreeBytes cfg =<< nearestExisting (scDatabase cfg)
+    when (free < scDiskFloorBytes cfg) $
         ioError . userError $
             "the free space of the volume of "
-                <> path
+                <> scDatabase cfg
                 <> " is "
                 <> show free
                 <> " bytes, below the floor of "
-                <> show wanted
-
--- | Whether the free space is checked before the block with this number.
-dueForSpaceCheck :: Word64 -> Bool
-dueForSpaceCheck n = n `mod` 256 == 0
+                <> show (scDiskFloorBytes cfg)
 
 -- | The longest prefix of a path that exists, for questions about its volume.
 nearestExisting :: FilePath -> IO FilePath
@@ -757,3 +796,125 @@ requireSides = maybe refuse pure
         ioError . userError $
             "the newest block was written before the sizes of the side files were recorded; \
             \this database can be read but not resumed"
+
+{- | What a database remembers of the scan that created it, so that a
+later run cannot silently change what the database holds: where the
+scan began, what it selected, where the change stream began.
+-}
+data ScanRecord = ScanRecord
+    { srStart :: StartPoint
+    , srPolicies :: [ByteString]
+    , srAddresses :: [ByteString]
+    , srWindowStart :: Word64
+    }
+    deriving stock (Eq, Show)
+
+-- | The record of a configuration.
+recordOf :: ScanConfig -> ScanRecord
+recordOf cfg =
+    ScanRecord
+        (scStart cfg)
+        (Set.toAscList (afPolicies (scFilters cfg)))
+        (Set.toAscList (afAddresses (scFilters cfg)))
+        (scWindowStart cfg)
+
+recordKey :: ByteString
+recordKey = "lockness.scan-configuration"
+
+encodeRecord :: ScanRecord -> ByteString
+encodeRecord (ScanRecord start policies addresses window) =
+    BL.toStrict . runPut $ do
+        case start of
+            FromOrigin -> putWord8 0
+            FromPoint (BlockPoint slot hash) ->
+                putWord8 1 >> putWord64be slot >> putBlob hash
+        putList policies
+        putList addresses
+        putWord64be window
+  where
+    putBlob b = putWord32be (fromIntegral (BS.length b)) >> putByteString b
+    putList xs = putWord32be (fromIntegral (length xs)) >> mapM_ putBlob xs
+
+decodeRecord :: ByteString -> Maybe ScanRecord
+decodeRecord bytes =
+    case runGetOrFail get (BL.fromStrict bytes) of
+        Right (rest, _, record) | BL.null rest -> Just record
+        _ -> Nothing
+  where
+    get = do
+        tag <- getWord8
+        start <- case tag of
+            0 -> pure FromOrigin
+            1 -> FromPoint <$> (BlockPoint <$> getWord64be <*> getBlob)
+            _ -> fail "a start tag is 0 or 1"
+        ScanRecord start <$> getList <*> getList <*> getWord64be
+    getBlob = getWord32be >>= getByteString . fromIntegral
+    getList = getWord32be >>= \n -> replicateM (fromIntegral n) getBlob
+
+{- | Whether a scan with a configuration may go on over a database. The
+database that has no record is taken as one created by a scan from the
+origin without address filters, which is what the first builds did.
+-}
+checkScanRecord
+    :: Maybe ScanRecord -> Bool -> ScanRecord -> Either String ()
+checkScanRecord Nothing populated current
+    | populated
+        && (srStart current /= FromOrigin || not (null (srAddresses current))) =
+        Left
+            "this database has no record of its scan configuration and is taken as created from the origin without address filters; this run starts elsewhere or selects addresses"
+    | otherwise = Right ()
+checkScanRecord (Just stored) _ current =
+    case [ name
+         | (name, differs) <-
+            [ ("start point", srStart stored /= srStart current)
+            , ("policies", srPolicies stored /= srPolicies current)
+            , ("addresses", srAddresses stored /= srAddresses current)
+            ,
+                ( "change stream window start"
+                , srWindowStart stored /= srWindowStart current
+                )
+            ]
+         , differs
+         ] of
+        [] -> Right ()
+        names ->
+            Left $
+                "this database was created by a scan with another configuration; these differ: "
+                    <> intercalate ", " names
+
+{- | Check the configuration against the database's record, and keep it
+as the record when the database has none.
+-}
+keepRecord :: ArchiveHandle -> Bool -> ScanConfig -> IO ()
+keepRecord handle populated cfg = do
+    stored <- metaGet (ahMeta handle) recordKey
+    record <- case stored of
+        Nothing -> pure Nothing
+        Just bytes ->
+            maybe
+                (ioError (userError "the scan record of the database cannot be read"))
+                (pure . Just)
+                (decodeRecord bytes)
+    either
+        (ioError . userError)
+        pure
+        (checkScanRecord record populated (recordOf cfg))
+    when (isNothing record) $
+        metaPut (ahMeta handle) recordKey (encodeRecord (recordOf cfg))
+
+{- | The free bytes of the volume of a path, from @statvfs@ (the layout of
+the structure is that of Linux on x86-64).
+-}
+freeBytesOf :: FilePath -> IO Integer
+freeBytesOf path =
+    withCString path $ \cPath ->
+        allocaBytes 256 $ \buffer -> do
+            status <- c_statvfs cPath buffer
+            when (status /= 0) $
+                ioError (userError ("cannot read the free space of " <> path))
+            fragment <- peekByteOff buffer 8 :: IO Word64
+            available <- peekByteOff buffer 32 :: IO Word64
+            pure (toInteger fragment * toInteger available)
+
+foreign import ccall unsafe "statvfs"
+    c_statvfs :: CString -> Ptr () -> IO CInt

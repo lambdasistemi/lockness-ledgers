@@ -26,6 +26,7 @@ import Lockness.Ledgers.Archive.Scan
     ( ScanConfig (..)
     , ScanSummary (..)
     , StartPoint (..)
+    , freeBytesOf
     , runScan
     )
 import Lockness.Ledgers.Archive.Types
@@ -186,6 +187,7 @@ runScanCommand options = do
                 , scStabilityWindow = soStabilityWindow options
                 , scStopAtTip = soStopAtTip options
                 , scDiskFloorBytes = soDiskFloorGiB options * 1024 * 1024 * 1024
+                , scFreeBytes = freeBytesOf
                 , scLog = hPutStrLn stderr
                 }
     summary <- runScan config
