@@ -23,7 +23,6 @@
   "preprod/archive-copy/rollback": "rollback cost at depth 2160 not measured; cardano-utxo-csmt #251, #252",
   "preprod/archive-index": "the archive scan of preprod is not yet run and recorded",
   "preprod/archive-index/rollback": "rollback cost at depth 2160 not measured; cardano-utxo-csmt #251, #252",
-  "preprod/archive-index/sync": "initial-scan time published separately",
   "preprod/asset-tree": "the asset tree needs the cardano-utxo-csmt revision of lambdasistemi/cardano-utxo-csmt#242, not yet measured",
   "preprod/asset-tree/rollback": "rollback cost at depth 2160 not measured; cardano-utxo-csmt #251, #252",
   "preprod/fits": "no configuration is summed yet: the address tree, the archive and the curve of preprod are not all measured",
