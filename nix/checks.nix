@@ -1607,9 +1607,9 @@ let
 
         # fits: component sums against the measuring host and named sizes
         p=$w/results/preprod
-        jq -n --arg h "$hash_d" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: 100000000000, rss_kb: 9765625}' >"$p/address-tree-tip.json"
+        jq -n --arg h "$hash_c" '{recipe: "tip-footprint preprod", network: "preprod", part: "address-tree", status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: 100000000000, rss_kb: 9765625}' >"$p/address-tree-tip.json"
         for part in archive-index:200000000000 archive-copy:50000000000 lineage-indexes:30000000000; do
-          jq -n --arg h "$hash_d" --arg part "''${part%%:*}" --argjson bytes "''${part##*:}" '{recipe: "archive-sizes preprod", network: "preprod", part: $part, status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: $bytes}' >"$p/''${part%%:*}-tip.json"
+          jq -n --arg h "$hash_c" --arg part "''${part%%:*}" --argjson bytes "''${part##*:}" '{recipe: "archive-sizes preprod", network: "preprod", part: $part, status: "measured", chain_point: {slot: 25000, block_hash: $h}, hardware: "fixture-host", db_bytes: $bytes}' >"$p/''${part%%:*}-tip.json"
         done
         jq '.intervals |= [{name: "every-block", storage_bytes_per_day: 20000000000}, {name: "every-10-blocks", storage_bytes_per_day: 10000000000}, {name: "every-hour", storage_bytes_per_day: 5000000000}, {name: "every-epoch", storage_bytes_per_day: 1000000000}]' "$p/retained-points-curve.json" >"$w/curve.json" && cp "$w/curve.json" "$p/retained-points-curve.json"
         jq -n '{sizes: [{name: "small", cpus: 8, ram_bytes: 34359738368, disk_bytes: 300000000000}, {name: "medium", cpus: 16, ram_bytes: 68719476736, disk_bytes: 600000000000}]}' >"$w/sizes.json"
@@ -1637,6 +1637,11 @@ let
             and (.verdicts | map({key: .target, value: .memory}) | from_entries) == {"measuring host": "exceeds", "small": "exceeds", "medium": "fits"}' "$r" >/dev/null
         echo "ok   fits sums the components, flags what exceeds a named size, and never counts a missing component as zero"
         refuses fits-unknown-sizes-file bash scripts/fits.sh preprod "$w/nothing.json"
+        cp "$p/archive-copy-tip.json" "$w/ac.keep"
+        jq --arg d "$hash_d" '.chain_point.block_hash = $d' "$w/ac.keep" >"$p/archive-copy-tip.json"
+        if bash scripts/fits.sh preprod "$w/sizes.json" 2>"$w/err"; then echo "FAIL fits took two results that name one slot with different block hashes" >&2; exit 1; fi
+        grep -qF "slot 25000 " "$w/err" && grep -qF "$hash_c" "$w/err" && grep -qF "$hash_d" "$w/err"
+        cp "$w/ac.keep" "$p/archive-copy-tip.json"
         refuses fits-invalid-network bash scripts/fits.sh ../preprod "$w/sizes.json"
         mv "$p/archive-index-tip.json" "$w/ai.moved"
         bash scripts/fits.sh preprod "$w/sizes.json"
