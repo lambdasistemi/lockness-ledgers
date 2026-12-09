@@ -1438,6 +1438,34 @@ let
         cp "$w/restart.keep" "$b/samples-restart.tsv"
         rm -f "$b/merkle-roots-20261209T013927Z.json"
 
+        # a phase of the first process ends at a line of the first process: when it never logged the end, the phase is not completed
+        grep -v '2026-12-09 00:40:58' "$w/sync.log.keep" >"$b/sync.log"
+        bash scripts/sync-summary.sh preprod
+        jq -e '
+          (.phases[0] | .name == "restore" and .start_utc == "2026-12-08T19:09:22Z" and .status == "not completed before the stop" and (has("end_utc") | not) and (has("duration_s") | not))
+          and (.phases[3] | .name == "replay" and .end_utc == "2026-12-09T01:31:03Z" and .duration_s == 100)
+          and (has("duration_s") | not) and .pending_reason == "sync interrupted; phases measured"' "$r" >/dev/null
+        cp "$w/sync.log.keep" "$b/sync.log"
+        echo "ok   sync-summary never ends a phase of the first process at a line of the restarted one"
+
+        # a restart recorded in the run, whatever else is missing, never takes the path that publishes a total
+        r=$w/results/preprod/address-tree-sync.json
+        cp "$b/samples.tsv" "$w/samples.first"
+        printf 'utc\telapsed_s\trss_kb\thwm_kb\tcpu_ticks\tread_bytes\twrite_bytes\tdb_bytes\tfree_gb\tready\tlast_block_point\n2026-12-08T19:09:21Z\t0\t100\t100\t10\t-\t-\t1000\t196\t{"processedSlot":10,"ready":false,"slotsBehind":90,"tipSlot":100}\t%s@10\n2026-12-08T22:00:00Z\t10000\t200\t200\t10\t-\t-\t1000\t196\t{"processedSlot":50,"ready":true,"slotsBehind":0,"tipSlot":50}\t%s@50\n' "$hash_c" "$hash_c" >"$b/samples.tsv"
+        mv "$b/samples-restart.tsv" "$w/samples-restart.moved"
+        bash scripts/sync-summary.sh preprod
+        jq -e --arg h "$hash_c" '.status == "measured" and (has("duration_s") | not) and (.pending_reason | test("restart samples missing")) and .chain_point == {slot: 50, block_hash: $h}' "$r" >/dev/null
+        echo "ok   sync-summary: a restart with no restart samples publishes no total and says so"
+        grep -v '^restart_utc=\|^restart_pid=\|^stopped_utc=\|^end_utc=' "$w/run.env.keep" >"$b/run.env"
+        printf '[2026-12-08 19:09:21.000000000] Starting up Cardano UTxO CSMT client...\n' >"$w/sync.two"
+        cat "$w/sync.log.keep" >>"$w/sync.two"; printf '[2026-12-09 01:29:22.000000000] Starting up Cardano UTxO CSMT client...\n' >>"$w/sync.two"
+        cp "$w/sync.two" "$b/sync.log"
+        refuses sync-summary-second-start-without-a-recorded-stop bash scripts/sync-summary.sh preprod
+        cp "$w/run.env.keep" "$b/run.env"
+        cp "$w/sync.log.keep" "$b/sync.log"
+        mv "$w/samples-restart.moved" "$b/samples-restart.tsv"
+        cp "$w/samples.first" "$b/samples.tsv"
+
         # address-sync-estimate: the throughput of each era applied to the changes still to come in that era
         m=$w/root/mainnet
         mkdir -p "$m/archive"
