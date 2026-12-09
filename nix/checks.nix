@@ -1052,6 +1052,100 @@ let
         run_ci two none changed
         refused "a report that differs from the committed page"
         )
+        # the recipes of the archive scanner, against a stand-in of the scanner
+        (
+        w=$(mktemp -d)
+        trap 'rm -rf "$w"' EXIT
+        mkdir -p "$w/results/preprod" "$w/root/preprod/archive/db" "$w/bin"
+        jq -n '{recipe: "host-facts", hardware: {id: "fixture-host", cpu_model: "Fixture CPU", logical_cpus: 8, ram_bytes: 34359738368, data_volume: {path: "/srv/prod-hot", type: "nvme", model: "Fixture disk"}}}' >"$w/results/host.json"
+        cat >"$w/bin/scanner" <<'FAKE'
+        #!${pkgs.bash}/bin/bash
+        # a stand-in of archive-scan: the answer of each subcommand, or a failure
+        sub=$1
+        shift
+        [ "$FAKE_MODE" != fail ] || exit 3
+        while [ $# -gt 0 ]; do
+          case $1 in
+            --output-dir | --output) target=$2; shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        point='{"slot": 5000, "block_hash": "'$(printf 'a%.0s' $(seq 1 64))'"}'
+        case $sub in
+          scan)
+            reached=true
+            [ "$FAKE_MODE" != short ] || reached=false
+            echo '{"network": "preprod", "blocks": 1000, "transactions": 4000, "outputs_created": 9000, "first": '"$point"', "last": '"$point"', "started_utc": "2026-12-09T00:00:00Z", "finished_utc": "2026-12-09T01:00:00Z", "seconds": 3600.4, "reached_tip": '$reached', "live_outputs": 12}' >"$target/scan-summary.json" ;;
+          sizes)
+            echo '{"network": "preprod", "chain_point": '"$point"', "directory_bytes": 1000000, "columns": [{"name": "tx_index", "entries": 10, "key_bytes": 320, "value_bytes": 450}, {"name": "blocks", "entries": 2, "key_bytes": 16, "value_bytes": 200}, {"name": "spent_by", "entries": 20, "key_bytes": 720, "value_bytes": 640}, {"name": "asset_txs", "entries": 5, "key_bytes": 400, "value_bytes": 0}, {"name": "filtered", "entries": 3, "key_bytes": 96, "value_bytes": 3000}, {"name": "live", "entries": 1, "key_bytes": 36, "value_bytes": 57}, {"name": "rollback", "entries": 2, "key_bytes": 16, "value_bytes": 70}]}' ;;
+          fetch-sample)
+            printf 'transaction\tstatus\tslot\tvalid\tbytes\tindex_s\tblock_s\textract_s\ttotal_s\n' >"$target"
+            for i in 1 2 3 4; do printf 'tx%s\tok\t%s\tTrue\t%s\t0.001\t0.0%s\t0.002\t0.0%s\n' "$i" "$i" "$((i * 100))" "$i" "$i" >>"$target"; done
+            printf 'txr\trefused UnknownTransaction\n' >>"$target"
+            echo '{"network": "preprod", "chain_point": '"$point"', "seed": 1, "requested": 5, "answered": 4, "refused": 1}' ;;
+          lineage-sample)
+            printf 'asset\tkind\toutcome\tlinks_or_output_bytes\tbytes\tseconds\n' >"$target"
+            printf 'p.n1\twalk\tmint\t3\t900\t0.5\np.n1\treadback\tok\t80\t300\t0.2\np.n2\twalk\tbroken: NoCarrier\t2\t600\t0.4\np.n2\treadback\tok\t90\t310\t0.1\npolicy\treplay\tcomplete\t7\t2000\t1.5\n' >>"$target"
+            echo '{"network": "preprod", "chain_point": '"$point"', "policy": "x", "assets": 2, "replay_complete": true, "replay_issues": 0}' ;;
+        esac
+        FAKE
+        chmod +x "$w/bin/scanner"
+        LOCKNESS_FIXTURES=1 SIZING_ROOT=$w/root RESULTS_DIR=$w/results ARCHIVE_SCAN=$w/bin/scanner \
+          POLICY=$(printf 'c%.0s' $(seq 1 56)) WINDOW_START_SLOT=100 MIN_FREE_GB=0 FAKE_MODE=ok
+        export LOCKNESS_FIXTURES SIZING_ROOT RESULTS_DIR ARCHIVE_SCAN POLICY WINDOW_START_SLOT MIN_FREE_GB FAKE_MODE
+        sums() { (cd "$w/results/preprod" && { sha256sum -- * 2>/dev/null || true; } | sort); }
+        refuses() {  # <name> <command...>: it fails and leaves every result as it was
+          local name=$1 before after
+          shift
+          before=$(sums)
+          if "$@" 2>"$w/err"; then
+            echo "FAIL $name: the recipe succeeded" >&2
+            exit 1
+          fi
+          after=$(sums)
+          [ "$before" = "$after" ] || { echo "FAIL $name: a result changed" >&2; exit 1; }
+          echo "ok   $name refused"
+        }
+
+        bash scripts/archive-scan.sh preprod
+        r=$w/results/preprod/archive-index-sync.json
+        jq -e '.part == "archive-index" and .status == "measured" and .hardware == "fixture-host" and .chain_point.slot == 5000 and .duration_s == 3600 and .blocks == 1000 and .live_outputs == 12 and .window_start_slot == 100' "$r" >/dev/null
+        [ "$(jq -r '.raw[0].sha256' "$r")" = "$(sha256sum "$w/results/preprod/archive-scan-summary.txt" | cut -d' ' -f1)" ]
+        echo "ok   archive-scan publishes the duration, the counts and the chain point of the last block"
+        refuses archive-scan-invalid-network bash scripts/archive-scan.sh ../preprod
+        refuses archive-scan-unknown-network bash scripts/archive-scan.sh nowhere
+        refuses archive-scan-failed-scanner env FAKE_MODE=fail bash scripts/archive-scan.sh preprod
+        refuses archive-scan-short-of-the-tip env FAKE_MODE=short bash scripts/archive-scan.sh preprod
+        refuses archive-scan-below-the-disk-floor env MIN_FREE_GB=999999999 bash scripts/archive-scan.sh preprod
+        refuses archive-scan-without-policy env POLICY= bash scripts/archive-scan.sh preprod
+        refuses archive-scan-without-window env WINDOW_START_SLOT= bash scripts/archive-scan.sh preprod
+        refuses archive-scan-bad-start-point bash scripts/archive-scan.sh preprod 12 nothex
+        refuses archive-scan-addresses-from-a-point env ADDRESSES=00ff bash scripts/archive-scan.sh preprod 12 "$(printf 'b%.0s' $(seq 1 64))"
+
+        bash scripts/archive-sizes.sh preprod
+        jq -e '.db_bytes == 986 and .entries == {tx_index: 10, blocks: 2} and .directory_bytes == 1000000 and .engine_log_bytes == 86' "$w/results/preprod/archive-index-tip.json" >/dev/null
+        jq -e '.db_bytes == 3189 and .part == "archive-copy"' "$w/results/preprod/archive-copy-tip.json" >/dev/null
+        jq -e '.db_bytes == 1760 and .part == "lineage-indexes"' "$w/results/preprod/lineage-indexes-tip.json" >/dev/null
+        echo "ok   archive-sizes publishes the bytes of the columns of each part"
+        refuses archive-sizes-failed-scanner env FAKE_MODE=fail bash scripts/archive-sizes.sh preprod
+        refuses archive-sizes-invalid-network bash scripts/archive-sizes.sh ../preprod
+
+        bash scripts/archive-fetch-sample.sh preprod 5
+        jq -e '.answered == 4 and .refused == 1 and .transaction_bytes.p50 == 200 and .transaction_bytes.max == 400 and .latency_ms.index.p50 == 1 and .latency_ms.total.max == 40 and .chain_point.slot == 5000' "$w/results/preprod/archive-index-requests.json" >/dev/null
+        [ "$(jq -r '.raw[0].sha256' "$w/results/preprod/archive-index-requests.json")" = "$(sha256sum "$w/results/preprod/archive-index-requests.tsv" | cut -d' ' -f1)" ]
+        echo "ok   archive-fetch-sample reports the stages of the fetches that were answered, refusals apart"
+        refuses archive-fetch-sample-failed-scanner env FAKE_MODE=fail bash scripts/archive-fetch-sample.sh preprod 5
+        refuses archive-fetch-sample-bad-count bash scripts/archive-fetch-sample.sh preprod zero
+        refuses archive-fetch-sample-invalid-network bash scripts/archive-fetch-sample.sh ../preprod 5
+
+        bash scripts/lineage-sample.sh preprod "$POLICY"
+        jq -e '.assets == 2 and .walks.count == 2 and .walks.reached_mint == 1 and .walks.not_reached == 1 and .readbacks.failed == 0 and .replay.outcome == "complete" and .replay.transactions == 7' "$w/results/preprod/lineage-indexes-requests.json" >/dev/null
+        echo "ok   lineage-sample counts a walk that does not reach the mint as not reached"
+        refuses lineage-sample-failed-scanner env FAKE_MODE=fail bash scripts/lineage-sample.sh preprod "$POLICY"
+        refuses lineage-sample-bad-policy bash scripts/lineage-sample.sh preprod nothex
+        refuses lineage-sample-invalid-network bash scripts/lineage-sample.sh ../preprod "$POLICY"
+        echo "ok   recipes-archive-and-lineage"
+        )
         echo "recipes-on-fixtures: all fixture cases behave as stated"
       '';
     };

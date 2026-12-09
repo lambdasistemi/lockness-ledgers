@@ -45,3 +45,19 @@ ci:
 # Fetch the real blocks the tests read (needs the node socket of each network)
 fetch-fixtures:
     bash scripts/fetch-fixtures.sh
+
+# Scan a network into the archive database: network, optionally a start slot and block hash
+archive-scan network *from:
+    bash scripts/archive-scan.sh {{network}} {{from}}
+
+# Count the entries and bytes of every column of the archive database
+archive-sizes network:
+    bash scripts/archive-sizes.sh {{network}}
+
+# Fetch n transactions drawn from the index and time each stage
+archive-fetch-sample network n:
+    bash scripts/archive-fetch-sample.sh {{network}} {{n}}
+
+# Walk, read back and replay the lineages of a policy
+lineage-sample network policy:
+    bash scripts/lineage-sample.sh {{network}} {{policy}}
