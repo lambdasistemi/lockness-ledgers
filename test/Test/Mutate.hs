@@ -11,6 +11,7 @@ can be told apart from one that slices.
 -}
 module Test.Mutate
     ( widenedByron
+    , widenedByronBody
     , widenedShelleyFamily
     ) where
 
@@ -70,4 +71,13 @@ widenedShelleyFamily =
     onBlock
         ( replaceElement 1 (replaceElement 0 widenHead)
             . replaceElement 2 (replaceElement 0 widenHead)
+        )
+
+-- | A Byron block whose first transaction (the body the identifier is the hash of) has a widened length.
+widenedByronBody :: ByteString -> ByteString
+widenedByronBody =
+    onBlock
+        ( replaceElement
+            1
+            (replaceElement 0 (replaceElement 0 (replaceElement 0 widenHead)))
         )

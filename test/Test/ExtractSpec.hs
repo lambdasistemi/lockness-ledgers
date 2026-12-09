@@ -67,12 +67,30 @@ spec = describe "block extraction" $ do
                     `shouldBe` Set.fromList [(p, n) | (p, n, _) <- etMint want]
                 tfBytes got `shouldBe` etBytes want
     forM_
-        [ ("byron-three-tx-mainnet", widenedByron)
-        , ("conway-reference-inputs", widenedShelleyFamily)
+        [
+            ( "byron-three-tx-mainnet"
+            , "the wrapper of a transaction"
+            , False
+            , widenedByron
+            )
+        ,
+            ( "byron-three-tx-mainnet"
+            , "the body of a transaction"
+            , True
+            , widenedByronBody
+            )
+        ,
+            ( "conway-reference-inputs"
+            , "a body and a witness set"
+            , True
+            , widenedShelleyFamily
+            )
         ]
-        $ \(name, widen) ->
+        $ \(name, what, idChanges, widen) ->
             it
-                ( "keeps the bytes the block carries when a length is not written the shortest way, in "
+                ( "keeps the bytes and the identifier the block carries when a length is not written the shortest way: "
+                    <> what
+                    <> " in "
                     <> name
                 )
                 $ do
@@ -83,8 +101,11 @@ spec = describe "block extraction" $ do
                         want = exTxs (expectedFromWire widened)
                         canonical = exTxs (expectedFromWire (fxWire fx))
                     map (unTxId . tfId) (bfTxs facts) `shouldBe` map etId want
+                    map (map (orTx . ofRef) . tfOutputs) (bfTxs facts)
+                        `shouldBe` [map (const (TxId (etId t))) (etOutputs t) | t <- want]
                     map tfBytes (bfTxs facts) `shouldBe` map etBytes want
                     map tfBytes (bfTxs facts) `shouldNotBe` map etBytes canonical
+                    (map etId want /= map etId canonical) `shouldBe` idChanges
   where
     refPair (OutputRef tx ix) = (unTxId tx, fromIntegral ix)
     outputPair o =

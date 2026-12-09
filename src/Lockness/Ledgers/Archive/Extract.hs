@@ -18,7 +18,7 @@ module Lockness.Ledgers.Archive.Extract
 
 import Cardano.Chain.Block (ABlockOrBoundary (..), blockAnnotation)
 import Cardano.Chain.UTxO qualified as ByronUTxO
-import Cardano.Crypto.Hash.Class (hashToBytes)
+import Cardano.Crypto.Hash (Blake2b_256, Hash, hashToBytes, hashWith)
 import Cardano.Crypto.Hashing (abstractHashToBytes)
 import Cardano.Ledger.Address
     ( Addr (..)
@@ -129,21 +129,33 @@ extractBlockFacts block =
             (fromConsensusBlock block)
 
 {- | A Byron transaction is read from the ledger without the bytes it was
-written with, and re-encoded it can come out shorter. Its bytes are cut
-from the block as the node sent it. The later eras keep, for every part
-of a transaction, the bytes it was decoded from.
+written with, and re-encoded it can come out shorter, with another hash.
+Its bytes, and its identifier, the hash of its body, are cut from the
+block as the node sent it. The later eras keep, for every part of a
+transaction, the bytes it was decoded from, and the identifier is the
+hash of those.
 -}
 carriedAsWritten :: Block -> [TxFact] -> [TxFact]
 carriedAsWritten block facts = case block of
     C.BlockByron byron ->
         zipWith
-            (\fact bytes -> fact{tfBytes = bytes})
+            ( \fact (txId, bytes) ->
+                fact
+                    { tfId = txId
+                    , tfBytes = bytes
+                    , tfOutputs = rekey txId <$> tfOutputs fact
+                    }
+            )
             facts
             (byronTransactions byron)
     _ -> facts
 
--- | The transaction wrappers of a Byron block, as the block holds them.
-byronTransactions :: ByronBlock -> [BS.ByteString]
+-- | An output of a transaction, under the identifier the block gives the transaction.
+rekey :: Types.TxId -> OutputFact -> OutputFact
+rekey txId out = out{ofRef = (ofRef out){orTx = txId}}
+
+-- | The identifier and the wrapper of every transaction of a Byron block, as the block holds them.
+byronTransactions :: ByronBlock -> [(Types.TxId, BS.ByteString)]
 byronTransactions byron = case byronBlockRaw byron of
     ABOBBoundary _ -> []
     ABOBBlock blk ->
@@ -151,26 +163,34 @@ byronTransactions byron = case byronBlockRaw byron of
          in either (const []) snd $
                 deserialiseFromBytes (wrappers bytes) (BL.fromStrict bytes)
 
-wrappers :: BS.ByteString -> Decoder s [BS.ByteString]
+wrappers :: BS.ByteString -> Decoder s [(Types.TxId, BS.ByteString)]
 wrappers bytes = do
     _ <- decodeListLenOrIndef
     _ <- decodeTerm
     _ <- decodeListLenOrIndef
     count <- decodeListLenOrIndef
     case count of
-        Just n -> replicateM n slice
+        Just n -> replicateM n wrapper
         Nothing -> untilBreak
   where
-    slice = do
-        ((), start, end) <- decodeWithByteSpan (void decodeTerm)
-        pure
-            ( BS.take
-                (fromIntegral (end - start))
-                (BS.drop (fromIntegral start) bytes)
-            )
+    -- a wrapper holds the transaction and its witnesses
+    wrapper = do
+        ((from, to), start, end) <- decodeWithByteSpan $ do
+            _ <- decodeListLenOrIndef
+            ((), a, b) <- decodeWithByteSpan (void decodeTerm)
+            void decodeTerm
+            pure (a, b)
+        pure (hashed (cut from to), cut start end)
+    cut start end =
+        BS.take
+            (fromIntegral (end - start))
+            (BS.drop (fromIntegral start) bytes)
+    hashed body =
+        Types.TxId
+            (hashToBytes (hashWith id body :: Hash Blake2b_256 BS.ByteString))
     untilBreak = do
         done <- decodeBreakOr
-        if done then pure [] else (:) <$> slice <*> untilBreak
+        if done then pure [] else (:) <$> wrapper <*> untilBreak
 
 -- | The transactions of a block, numbered in block order.
 txFacts :: forall era. (IsEra era) => [Tx era] -> [TxFact]
