@@ -54,6 +54,10 @@ archive-scan network *from:
 archive-sizes network:
     bash scripts/archive-sizes.sh {{network}}
 
+# How long the initial scan took, published only when one process is seen to have run all of it
+archive-duration network:
+    bash scripts/archive-duration.sh {{network}}
+
 # Fetch n transactions drawn from the index and time each stage
 archive-fetch-sample network n:
     bash scripts/archive-fetch-sample.sh {{network}} {{n}}

@@ -30,7 +30,7 @@ One executable, `archive-scan`, follows a network over the node-to-client chain-
 
 A transaction whose scripts failed validation consumes its collateral inputs and creates only its collateral return output; its ordinary inputs, outputs and mint field never took effect and are not recorded as moves.
 
-Beside the database the scan appends one line to `invocations.tsv` each time it starts over the directory, once the start is allowed, and reports their number as `invocations` in `scan-summary.json`. The counts and the time of a summary cover the last invocation only. The recipes do not read this record.
+Beside the database the scan appends one line to `invocations.tsv` each time it starts over the directory, once the start is allowed, and reports their number as `invocations` in `scan-summary.json`. The counts and the time of a summary cover the last invocation only. `archive-duration` reads this record (see below); the other recipes do not.
 
 Beside the database the scan writes `change-stream.tsv` (a header line per block of the trailing window and a line for every output created and consumed, with its size and address), `block-stats.tsv` (one line per block), `scan-summary.json` and, at its end, `outputs-sample.txt` (`<transaction id>#<index> <address>` for the outputs created in the window and still unspent, which the address-tree request sample draws from). All hexadecimal.
 
@@ -38,6 +38,7 @@ Beside the database the scan writes `change-stream.tsv` (a header line per block
 
 ```text
 just archive-scan <network> [<slot> <block hash>]      # POLICY and WINDOW_START_SLOT stated on the first launch
+just archive-duration <network>                           # the initial-scan time, when one process is seen to have run all of it
 just archive-sizes <network>
 just archive-fetch-sample <network> <n>
 just lineage-sample <network> <policy>
@@ -45,7 +46,18 @@ just lineage-sample <network> <policy>
 
 Each recipe takes the executable from `ARCHIVE_SCAN` (default `nix run .#archive-scan --`), keeps its data under `/srv/prod-hot/lockness-sizing/<network>/archive/` and writes its result under `docs/results/<network>/` with the chain point, the hardware reference and the raw observations it summarises. A refusal publishes nothing to `docs/results`; the files the scanner itself wrote stay in its data directory. The recipes refuse an unknown network, a failed scanner, a scan that did not reach the tip and a data volume below 30 GiB free.
 
-A rerun of `archive-scan` resumes from the newest committed block. The recipe publishes no initial-scan time: a scan may have been stopped and resumed, and the summary covers its last invocation only. The cell of the report reads `pending (initial-scan time published separately)`; the chain point of the last block, the sizes and the per-request figures are published as usual. The first launch records its command line in `run.env`, and every later launch runs exactly that command: another policy or window is refused by the recipe. A database created by a build that writes a configuration record also refuses, in the scanner, a run that differs in start point, policies or window. A database written by an earlier build, such as the running mainnet scan, has no record, gets none written, and is resumed as it stands; there the recipe is what keeps the policy and the window as launched. The free space of the volume is read again after the scanner exits, and nothing is published when it is below the floor.
+A rerun of `archive-scan` resumes from the newest committed block. `archive-scan` publishes no initial-scan time: a scan may have been stopped and resumed, and the summary covers its last invocation only. Its cell reads `pending (initial-scan time published separately)` until `archive-duration` replaces the result; running `archive-scan` again writes the pending result back. The chain point of the last block, the sizes and the per-request figures are published as usual. The first launch records its command line in `run.env`, and every later launch runs exactly that command: another policy or window is refused by the recipe. A database created by a build that writes a configuration record also refuses, in the scanner, a run that differs in start point, policies or window. A database written by an earlier build, such as the running mainnet scan, has no record, gets none written, and is resumed as it stands; there the recipe is what keeps the policy and the window as launched. The free space of the volume is read again after the scanner exits, and nothing is published when it is below the floor.
+
+## The initial-scan time
+
+`just archive-duration <network>` publishes how long the first scan took, and only when the files of the archive directory show that one process ran all of it:
+
+- `scan-summary.json` says the scan reached the tip in one invocation, with `started_utc` and `finished_utc` as UTC times, the second after the first, and a positive `seconds`;
+- `invocations.tsv` holds one line and it says `fresh`;
+- `run.env` names `scanner_pid` and `proc_start`;
+- `continuity.tsv` (time, process number, start tick, alive, slot, one row about every minute) names that process in every row, in time order; the process is seen alive at least once; the first row is within 300 s after `started_utc` and not after `finished_utc`; no two rows are more than 300 s apart; no row shows it alive after one showed it gone; and a row shows it alive at or after `finished_utc`, so the process that wrote the summary is the one that was launched.
+
+The duration is `finished_utc` minus `started_utc` from the summary, on the clock of the scanner. If any condition fails nothing is written and the recipe names the first one that failed. The result, `archive-index-sync.json`, carries the duration in seconds and hours, the chain point of the last block, and the four files, each copied beside it as `archive-<name>` with its sha256. The check on the continuity rows trusts the sampler that wrote them: it shows the rows agree with each other and with the summary, not that each row was truthful.
 
 ## Coverage and what the tests read
 

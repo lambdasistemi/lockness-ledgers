@@ -12,7 +12,8 @@
 # Results: <results>/host.json, <results>/pending.json and
 # <results>/<network>/<part>-<kind>.json, retained-points-curve.json and fits.json (files under inputs/ are inputs of
 # recipes, not results). A value that is an estimate says so in the result (an estimates entry and a derivation) and the
-# cell reads "estimate:" and links the derivation. Every result carries a chain point
+# cell reads "estimate:" and links the derivation. A sync duration whose resolution is 0 was read from the clock of one
+# process (archive-duration) and shows no "late" bound. Every result carries a chain point
 # (slot and block hash), a hardware reference that host.json defines, a status
 # (measured or in-progress) and the recipe that produced it. A result without
 # them, or a part without a result and without a pending reason, stops the
@@ -116,7 +117,8 @@ def columns: [
 def value($id):
   if $id == "sync" then
     (if (.duration_s | num) and (.duration_resolution_s | num)
-     then "\(.duration_s | duration_up) (up to \(.duration_resolution_s | span_up) late)" else null end)
+     then (if .duration_resolution_s == 0 then "\(.duration_s | duration)" else "\(.duration_s | duration_up) (up to \(.duration_resolution_s | span_up) late)" end)
+     else null end)
   elif $id == "disk" then (if (.db_bytes | num) then .db_bytes | bytes else null end)
   elif $id == "memory" then (if (.rss_kb | num) then .rss_kb * 1024 | bytes else null end)
   elif $id == "rollback" then (if (.rollback_s | num) then .rollback_s | duration else null end)

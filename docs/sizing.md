@@ -10,7 +10,7 @@ A cell is one of three things:
 - an estimate, which reads `estimate:` before the value, links the derivation of the estimate and carries the same footnote. An estimate states what it was computed from and the cited figure it rests on;
 - `pending (<reason>)`: nothing has been measured, or a run has not reached the chain tip, and the reason says which.
 
-A sync that has not reached the tip never shows a duration: its cell reads `pending (sync not at the tip)`. A sync that was started more than once shows no phase time and no readiness time, whatever its samples say: each reads `pending (sync restarted; phase times not measured)`. The scan time of an archive is published separately, after the scan of mainnet reaches the tip.
+A sync that has not reached the tip never shows a duration: its cell reads `pending (sync not at the tip)`. A sync that was started more than once shows no phase time and no readiness time, whatever its samples say: each reads `pending (sync restarted; phase times not measured)`. The scan time of an archive is published by its own recipe, only when the record shows that one process ran the whole scan; until then its cell reads pending.
 
 ## Preprod
 

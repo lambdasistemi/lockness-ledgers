@@ -592,7 +592,7 @@ let
         expect_cell "$t/page.md" preprod "Archive index" 1 "pending (initial-scan time published separately)"
         region "$t/page.md" "preprod" | grep -F "restore" | grep -Fq "phase times not measured"
         echo "ok   a restarted sync lists its phases as pending and stays pending; the archive scan time stays pending as published separately"
-        # the scan time of an archive is the scanner's own clock: the cell reads an exact duration, and a duration with no resolution is still refused
+        # the scan time of an archive is the scanner's own clock: the cell reads an exact duration, and a duration with no resolution is not shown
         t=$work/archive-duration
         make_tree "$t"
         cp "$work/page.md" "$t/page.md"
@@ -603,12 +603,9 @@ let
         expect_cell "$t/page.md" preprod "Archive index" 2 "pending (fixture reason for preprod/archive-index)"
         jq 'del(.duration_resolution_s)' "$t/preprod/archive-index-sync.json" >"$t/preprod/archive-index-sync.json.new"
         mv "$t/preprod/archive-index-sync.json.new" "$t/preprod/archive-index-sync.json"
-        if bash scripts/report.sh --results "$t" --page "$t/page.md" 2>"$t/err"; then
-          echo "FAIL the generator showed a duration that states no resolution" >&2
-          exit 1
-        fi
-        grep -qF "field absent and no pending reason for preprod/archive-index/sync" "$t/err"
-        echo "ok   the scan time of an archive reads as the duration the scanner recorded, and a duration without a resolution is refused"
+        bash scripts/report.sh --results "$t" --page "$t/page.md"
+        expect_cell "$t/page.md" preprod "Archive index" 1 "pending (fixture reason for preprod/archive-index)"
+        echo "ok   the scan time of an archive reads as the duration the scanner recorded, and a duration without a resolution is not shown"
         echo "report-fixtures: all fixture cases behave as stated"
       '';
     };
@@ -1711,6 +1708,13 @@ let
         bash scripts/archive-duration.sh preprod
         jq -e '.observations.max_gap_s == 300 and .duration_s == 10800.5' "$r" >/dev/null
         echo "ok   archive-duration accepts rows 300 s apart and a process still alive at the last row"
+        # a row at the very second the summary was written counts as seen alive at it
+        good_inputs; summary_with '.finished_utc = "2026-12-09T05:00:03Z" | .seconds = 10802.75'
+        sed -i '/^2026-12-09T05:0[0-9]:[0-9][0-9]Z\t4242\t777\t[01]/{/^2026-12-09T05:00:03Z/!d}' "$in/continuity.tsv"
+        [ "$(tail -n 1 "$in/continuity.tsv" | cut -f1)" = 2026-12-09T05:00:03Z ]
+        bash scripts/archive-duration.sh preprod
+        jq -e '.duration_s == 10802.75 and .observations.last_utc == "2026-12-09T05:00:03Z"' "$r" >/dev/null
+        echo "ok   archive-duration accepts a process last seen alive at the second its summary was written"
 
         # the summary
         good_inputs; rm "$in/scan-summary.json"
@@ -1751,6 +1755,8 @@ let
         refused "summary: last is not a chain point" "a summary without its last point"
         good_inputs; summary_with '.last.block_hash = "abc"'
         refused "summary: last is not a chain point" "a last point whose hash is not 64 hexadecimal digits"
+        good_inputs; summary_with '.last.slot = "5000"'
+        refused "summary: last is not a chain point" "a last point whose slot is text"
 
         # the invocation record
         good_inputs; rm "$in/invocations.tsv"
@@ -1763,6 +1769,8 @@ let
         refused "invocations: the launch is not fresh" "a resumed launch"
         good_inputs; printf '%s\tfreshly\n' "$(ts "$base")" >"$in/invocations.tsv"
         refused "invocations: the launch is not fresh" "a launch of another kind"
+        good_inputs; printf '%s\tfresh\textra\n' "$(ts "$base")" >"$in/invocations.tsv"
+        refused "invocations: the launch is not fresh" "a launch line with a third field"
 
         # the run record
         good_inputs; sed -i '/^scanner_pid=/d' "$in/run.env"
