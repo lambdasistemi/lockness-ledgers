@@ -38,7 +38,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 args=()
 for pair in run.env:archive-run.env:runenv invocations.tsv:archive-invocations.tsv:invocations \
-  continuity.tsv:archive-continuity.tsv:continuity scan-summary.json:archive-scan-summary.json:summary; do
+  continuity.tsv:archive-continuity.tsv:continuity scan-summary.json:archive-scan-summary.txt:summary; do
   IFS=: read -r name staged var <<<"$pair"
   if [[ -f $data/$name ]]; then
     cp "$data/$name" "$stage/$staged"
@@ -124,7 +124,7 @@ $summary[0] as $s
       observations: {continuity_rows: $n, alive_rows: ($alive | map(select(. == 1)) | length),
                      first_utc: $seen[0].utc, last_utc: $seen[-1].utc, max_gap_s: ($gaps | max // 0)},
       raw: [{file: "archive-run.env", sha256: $runenv_sha}, {file: "archive-invocations.tsv", sha256: $invocations_sha},
-            {file: "archive-continuity.tsv", sha256: $continuity_sha}, {file: "archive-scan-summary.json", sha256: $summary_sha}]}}
+            {file: "archive-continuity.tsv", sha256: $continuity_sha}, {file: "archive-scan-summary.txt", sha256: $summary_sha}]}}
   end'
 
 verdict=$(jq -n -S --arg network "$network" --arg hardware "$hardware" "${args[@]}" "$program") || die "the record could not be read"
@@ -132,4 +132,4 @@ if jq -e 'has("refusal")' <<<"$verdict" >/dev/null; then
   die "$(jq -r '.refusal' <<<"$verdict")"
 fi
 jq -S '.result' <<<"$verdict" >"$stage/archive-index-sync.json"
-publish "$network" "$stage" archive-run.env archive-invocations.tsv archive-continuity.tsv archive-scan-summary.json archive-index-sync.json
+publish "$network" "$stage" archive-run.env archive-invocations.tsv archive-continuity.tsv archive-scan-summary.txt archive-index-sync.json

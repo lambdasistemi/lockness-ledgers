@@ -1684,11 +1684,11 @@ let
           and .duration_resolution_s == 0
           and .started_utc == "2026-12-09T02:00:00.250000000Z" and .finished_utc == "2026-12-09T05:00:00.750000000Z"
           and .scanner_pid == 4242 and .proc_start == 777
-          and (.raw | map(.file)) == ["archive-run.env", "archive-invocations.tsv", "archive-continuity.tsv", "archive-scan-summary.json"]' "$r" >/dev/null
+          and (.raw | map(.file)) == ["archive-run.env", "archive-invocations.tsv", "archive-continuity.tsv", "archive-scan-summary.txt"]' "$r" >/dev/null
         cmp "$in/run.env" "$w/results/preprod/archive-run.env"
         cmp "$in/invocations.tsv" "$w/results/preprod/archive-invocations.tsv"
         cmp "$in/continuity.tsv" "$w/results/preprod/archive-continuity.tsv"
-        cmp "$in/scan-summary.json" "$w/results/preprod/archive-scan-summary.json"
+        cmp "$in/scan-summary.json" "$w/results/preprod/archive-scan-summary.txt"
         for f in $(jq -r '.raw[].file' "$r"); do
           [ "$(sha256sum "$w/results/preprod/$f" | cut -d' ' -f1)" = "$(jq -r --arg f "$f" '.raw[] | select(.file == $f) | .sha256' "$r")" ]
         done
@@ -1699,6 +1699,13 @@ let
         again=$(sums)
         bash scripts/archive-duration.sh preprod
         [ "$(sums)" = "$again" ]
+        # the report takes what was published: the cell reads the duration, the raw copies are not read as results
+        cp -r "$w/results" "$w/report-results"
+        jq -n '[("preprod", "mainnet") as $n | ("address-tree", "asset-tree", "retained-points", "archive-index", "archive-copy", "lineage-indexes", "fits") as $p | {key: "\($n)/\($p)", value: "fixture reason for \($n)/\($p)"}] | from_entries' >"$w/report-results/pending.json"
+        { for n in preprod mainnet; do for k in "" 'curve ' 'fits ' 'derivations '; do printf '<!-- report:begin %s%s -->\n<!-- report:end %s%s -->\n' "$k" "$n" "$k" "$n"; done; done; } >"$w/page.md"
+        bash scripts/report.sh --results "$w/report-results" --page "$w/page.md"
+        grep -F '| Archive index | 3.0 h [^preprod-archive-index-sync] |' "$w/page.md" >/dev/null
+        grep -F '[^preprod-archive-index-sync]: slot 5000, block ' "$w/page.md" >/dev/null
         echo "ok   archive-duration publishes the duration the scanner recorded, the four files it read, and nothing else"
         # the duration is the difference of the two times, not the seconds field of the summary: a summary whose seconds differ publishes the difference
         good_inputs; summary_with '.seconds = 14400'
