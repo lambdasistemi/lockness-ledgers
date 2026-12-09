@@ -17,9 +17,9 @@ sync-summary network:
 tip-footprint network:
     bash scripts/tip-footprint.sh {{network}}
 
-# Record answer size, proof size and latency for n outputs
-request-sample network n:
-    bash scripts/request-sample.sh {{network}} {{n}}
+# Record answer size, proof size and latency for n outputs, drawn from the list of outputs when one is given
+request-sample network n *list:
+    bash scripts/request-sample.sh {{network}} {{n}} "{{list}}"
 
 # Regenerate the tables of docs/sizing.md from docs/results
 report:
