@@ -107,7 +107,6 @@ data ScanOptions = ScanOptions
     , soOutputDir :: FilePath
     , soFrom :: Maybe (Word64, String)
     , soPolicies :: [String]
-    , soAddresses :: [String]
     , soWindowStart :: Word64
     , soStopAtTip :: Bool
     , soStabilityWindow :: Word64
@@ -165,7 +164,6 @@ scanOptions =
                 <*> strOption (long "from-hash" <> metavar "HEX")
             )
         <*> many (strOption (long "policy" <> metavar "HEX"))
-        <*> many (strOption (long "address" <> metavar "HEX"))
         <*> option
             auto
             (long "window-start-slot" <> metavar "SLOT" <> value maxBound)
@@ -266,7 +264,6 @@ decodeHex text = case Base16.decode (BC.pack text) of
 runScanCommand :: ScanOptions -> IO ()
 runScanCommand options = do
     policies <- mapM decodeHex (soPolicies options)
-    addresses <- mapM decodeHex (soAddresses options)
     start <- case soFrom options of
         Nothing -> pure FromOrigin
         Just (slot, hash) -> FromPoint . BlockPoint slot <$> decodeHex hash
@@ -279,9 +276,7 @@ runScanCommand options = do
                 , scOutputDir = soOutputDir options
                 , scStart = start
                 , scFilters =
-                    ArchiveFilters
-                        (Set.fromList policies)
-                        (Set.fromList addresses)
+                    ArchiveFilters (Set.fromList policies)
                 , scWindowStart = soWindowStart options
                 , scByronEpochSlots = byronEpochSlots network
                 , scSecurityParam = 2160

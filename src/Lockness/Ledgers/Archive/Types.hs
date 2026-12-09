@@ -142,16 +142,14 @@ assetsMoved tx =
         concatMap ofAssets (createdOutputs tx)
             <> (if tfValid tx then tfMint tx else [])
 
-{- | What the filtered copy keeps: transactions whose outputs or mint
-carry one of the policies, or whose outputs pay to, or inputs spend
-from, one of the addresses.
+{- | What the filtered copy keeps: transactions whose outputs, or mint
+field when valid, carry one of the policies.
 -}
-data ArchiveFilters = ArchiveFilters
+newtype ArchiveFilters = ArchiveFilters
     { afPolicies :: Set ByteString
-    , afAddresses :: Set ByteString
     }
     deriving stock (Eq, Show)
 
 -- | Filters that keep nothing.
 noFilters :: ArchiveFilters
-noFilters = ArchiveFilters Set.empty Set.empty
+noFilters = ArchiveFilters Set.empty

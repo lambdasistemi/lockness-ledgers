@@ -22,7 +22,6 @@ module Lockness.Ledgers.Archive.Scan
     , withArchiveHandle
     , resumePoints
     , checkIntersection
-    , validateScanConfig
     , checkFreeSpace
     , freeBytesOf
     , scanBlocks
@@ -30,6 +29,7 @@ module Lockness.Ledgers.Archive.Scan
     , recordOf
     , checkScanRecord
     , keepRecord
+    , readScanRecord
     , reconcileStreams
 
       -- * Applying blocks
@@ -242,7 +242,6 @@ applyTx
 applyTx filters (BlockPoint slot hash) tx = do
     let txId = tfId tx
         consumed = consumedInputs tx
-        created = createdOutputs tx
         moved = Set.toList (assetsMoved tx)
         assetKeys =
             [ AssetTxKey (aiPolicy a) (aiName a) slot txId
@@ -254,28 +253,7 @@ applyTx filters (BlockPoint slot hash) tx = do
         (TxLocation slot hash (tfPosition tx) (tfValid tx))
     forM_ consumed $ \ref -> insert SpentByCol ref txId
     forM_ assetKeys $ \key -> insert AssetTxsCol key ()
-    spentLive <-
-        if Set.null (afAddresses filters)
-            then pure []
-            else
-                concat
-                    <$> forM
-                        consumed
-                        ( \ref ->
-                            maybe [] (\address -> [(ref, address)])
-                                <$> query LiveCol ref
-                        )
-    forM_ spentLive $ \(ref, _) -> delete LiveCol ref
-    let liveCreated =
-            [ (ofRef out, ofAddress out)
-            | out <- created
-            , ofAddress out `Set.member` afAddresses filters
-            ]
-    forM_ liveCreated $ uncurry (insert LiveCol)
-    let keep =
-            any ((`Set.member` afPolicies filters) . aiPolicy) moved
-                || not (null liveCreated)
-                || not (null spentLive)
+    let keep = any ((`Set.member` afPolicies filters) . aiPolicy) moved
     when keep $
         insert FilteredCol txId (FilteredTx (tfValid tx) (tfBytes tx))
     pure
@@ -285,8 +263,8 @@ applyTx filters (BlockPoint slot hash) tx = do
             , invSpentBy = consumed
             , invAssetTxs = assetKeys
             , invFiltered = [txId | keep]
-            , invLiveCreated = fst <$> liveCreated
-            , invLiveSpent = spentLive
+            , invLiveCreated = []
+            , invLiveSpent = []
             }
 
 {- | Undo one block: remove what it added and restore what it
@@ -507,7 +485,6 @@ scanThrough
     -> (Session -> [HeaderPoint] -> Bool -> IO Bool)
     -> IO ScanSummary
 scanThrough cfg source = do
-    either (ioError . userError) pure (validateScanConfig cfg)
     checkFreeSpace cfg
     started <- getCurrentTime
     counters <- newIORef (Counters 0 0 0 Nothing Nothing)
@@ -756,15 +733,6 @@ checkIntersection handle target = do
                 <> show slot
                 <> " has no stored inverse"
 
--- | Refuse a configuration the scan cannot honour.
-validateScanConfig :: ScanConfig -> Either String ()
-validateScanConfig cfg
-    | not (Set.null (afAddresses (scFilters cfg)))
-        && scStart cfg /= FromOrigin =
-        Left
-            "address filters need a scan from the origin: an output created at a selected address before the start point is not tracked, so the transactions that spend it would be missed"
-    | otherwise = Right ()
-
 -- | Refuse when the volume of the database has less free space than the floor.
 checkFreeSpace :: ScanConfig -> IO ()
 checkFreeSpace cfg = do
@@ -804,7 +772,6 @@ scan began, what it selected, where the change stream began.
 data ScanRecord = ScanRecord
     { srStart :: StartPoint
     , srPolicies :: [ByteString]
-    , srAddresses :: [ByteString]
     , srWindowStart :: Word64
     }
     deriving stock (Eq, Show)
@@ -815,21 +782,19 @@ recordOf cfg =
     ScanRecord
         (scStart cfg)
         (Set.toAscList (afPolicies (scFilters cfg)))
-        (Set.toAscList (afAddresses (scFilters cfg)))
         (scWindowStart cfg)
 
 recordKey :: ByteString
 recordKey = "lockness.scan-configuration"
 
 encodeRecord :: ScanRecord -> ByteString
-encodeRecord (ScanRecord start policies addresses window) =
+encodeRecord (ScanRecord start policies window) =
     BL.toStrict . runPut $ do
         case start of
             FromOrigin -> putWord8 0
             FromPoint (BlockPoint slot hash) ->
                 putWord8 1 >> putWord64be slot >> putBlob hash
         putList policies
-        putList addresses
         putWord64be window
   where
     putBlob b = putWord32be (fromIntegral (BS.length b)) >> putByteString b
@@ -847,28 +812,21 @@ decodeRecord bytes =
             0 -> pure FromOrigin
             1 -> FromPoint <$> (BlockPoint <$> getWord64be <*> getBlob)
             _ -> fail "a start tag is 0 or 1"
-        ScanRecord start <$> getList <*> getList <*> getWord64be
+        ScanRecord start <$> getList <*> getWord64be
     getBlob = getWord32be >>= getByteString . fromIntegral
     getList = getWord32be >>= \n -> replicateM (fromIntegral n) getBlob
 
-{- | Whether a scan with a configuration may go on over a database. The
-database that has no record is taken as one created by a scan from the
-origin without address filters, which is what the first builds did.
+{- | Whether a scan with a configuration may go on over a database: the
+configuration must be the recorded one. A database without a record, one
+written by an earlier build, is not checked here and never gets a record.
 -}
-checkScanRecord
-    :: Maybe ScanRecord -> Bool -> ScanRecord -> Either String ()
-checkScanRecord Nothing populated current
-    | populated
-        && (srStart current /= FromOrigin || not (null (srAddresses current))) =
-        Left
-            "this database has no record of its scan configuration and is taken as created from the origin without address filters; this run starts elsewhere or selects addresses"
-    | otherwise = Right ()
-checkScanRecord (Just stored) _ current =
+checkScanRecord :: Maybe ScanRecord -> ScanRecord -> Either String ()
+checkScanRecord Nothing _ = Right ()
+checkScanRecord (Just stored) current =
     case [ name
          | (name, differs) <-
             [ ("start point", srStart stored /= srStart current)
             , ("policies", srPolicies stored /= srPolicies current)
-            , ("addresses", srAddresses stored /= srAddresses current)
             ,
                 ( "change stream window start"
                 , srWindowStart stored /= srWindowStart current
@@ -882,25 +840,32 @@ checkScanRecord (Just stored) _ current =
                 "this database was created by a scan with another configuration; these differ: "
                     <> intercalate ", " names
 
-{- | Check the configuration against the database's record, and keep it
-as the record when the database has none.
+{- | Check the configuration against the database's record. A database
+that holds no block gets the configuration as its record; a database
+that holds blocks and has no record, written by an earlier build, is
+left as it is.
 -}
 keepRecord :: ArchiveHandle -> Bool -> ScanConfig -> IO ()
 keepRecord handle populated cfg = do
+    record <- readScanRecord handle
+    either
+        (ioError . userError)
+        pure
+        (checkScanRecord record (recordOf cfg))
+    when (isNothing record && not populated) $
+        metaPut (ahMeta handle) recordKey (encodeRecord (recordOf cfg))
+
+-- | The record of the scan configuration of a database, when it has one.
+readScanRecord :: ArchiveHandle -> IO (Maybe ScanRecord)
+readScanRecord handle = do
     stored <- metaGet (ahMeta handle) recordKey
-    record <- case stored of
+    case stored of
         Nothing -> pure Nothing
         Just bytes ->
             maybe
                 (ioError (userError "the scan record of the database cannot be read"))
                 (pure . Just)
                 (decodeRecord bytes)
-    either
-        (ioError . userError)
-        pure
-        (checkScanRecord record populated (recordOf cfg))
-    when (isNothing record) $
-        metaPut (ahMeta handle) recordKey (encodeRecord (recordOf cfg))
 
 {- | The free bytes of the volume of a path, from @statvfs@ (the layout of
 the structure is that of Linux on x86-64).

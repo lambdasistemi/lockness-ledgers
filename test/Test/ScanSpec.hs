@@ -11,7 +11,7 @@ import Control.Monad.IO.Class (liftIO)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
-import Data.List (isInfixOf, sort, sortOn)
+import Data.List (isInfixOf, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Set qualified as Set
@@ -47,14 +47,14 @@ created t
     | etValid t = etOutputs t
     | otherwise = maybe [] pure (etCollateralReturn t)
 
--- | Filters that track the busiest address of the transactions.
+-- | Filters that select the policy the most outputs of the transactions carry.
 busyFilters :: [ExpectedTx] -> ArchiveFilters
 busyFilters txs =
-    ArchiveFilters Set.empty (Set.singleton busiest)
+    ArchiveFilters (Set.singleton busiest)
   where
-    addresses = [eoAddress o | t <- txs, o <- created t]
+    policies = [p | t <- txs, o <- created t, (p, _) <- eoAssets o]
     busiest =
-        snd (maximum [(length (filter (== a) addresses), a) | a <- addresses])
+        snd (maximum [(length (filter (== p) policies), p) | p <- policies])
 
 ref :: (ByteString, Word64) -> OutputRef
 ref (tx, ix) = OutputRef (TxId tx) (fromIntegral ix)
@@ -62,45 +62,23 @@ ref (tx, ix) = OutputRef (TxId tx) (fromIntegral ix)
 slotOf :: Recorded -> Word64
 slotOf = bpSlot . rcPoint
 
-{- | Filters taken from the transactions themselves: the first policy
-that appears in an output, the address of an output a later transaction
-spends and the address of the last transaction'''s first output; and, by an
-independent replay of the transactions, those the filters must copy.
+{- | The filters taken from the transactions themselves, the policy that
+the fewest outputs carry, and, by an independent reading of the
+transactions, those the filters must copy: the ones whose outputs or, when
+valid, mint field carry it.
 -}
 filterFor :: [ExpectedTx] -> (ArchiveFilters, [TxId])
-filterFor txs = (ArchiveFilters (Set.singleton policy) addresses, wanted)
+filterFor txs = (ArchiveFilters (Set.singleton policy), wanted)
   where
-    outputsOf t = zip [0 :: Word64 ..] (created t)
-    table =
-        Map.fromList
-            [ (ref (etId t, ix), eoAddress o)
-            | t <- txs
-            , (ix, o) <- outputsOf t
-            ]
     rarest :: (Ord a) => [a] -> a
     rarest xs = snd (minimum [(length (filter (== x) xs), x) | x <- xs])
     policy = rarest [p | t <- txs, o <- created t, (p, _) <- eoAssets o]
-    spentAddress =
-        rarest
-            [a | t <- txs, i <- consumed t, Just a <- [Map.lookup (ref i) table]]
-    createdAddress = rarest (concat [eoAddress <$> created t | t <- txs])
-    addresses = Set.fromList [spentAddress, createdAddress]
-    wanted = go Map.empty txs
-    go _ [] = []
-    go live (t : rest) =
-        let spentLive = [r | i <- consumed t, let r = ref i, Map.member r live]
-            atAddress =
-                [ (ref (etId t, ix), eoAddress o)
-                | (ix, o) <- outputsOf t
-                , eoAddress o `Set.member` addresses
-                ]
-            touchesPolicy =
-                any (any ((== policy) . fst) . eoAssets) (created t)
-                    || (etValid t && any (\(p, _, _) -> p == policy) (etMint t))
-            keep = touchesPolicy || not (null atAddress) || not (null spentLive)
-            live' =
-                Map.union (Map.fromList atAddress) (foldr Map.delete live spentLive)
-         in [txOf t | keep] <> go live' rest
+    wanted =
+        [ txOf t
+        | t <- txs
+        , any (any ((== policy) . fst) . eoAssets) (created t)
+            || (etValid t && any (\(p, _, _) -> p == policy) (etMint t))
+        ]
 
 spec :: Spec
 spec = describe "the archive database" $ do
@@ -241,7 +219,7 @@ spec = describe "the archive database" $ do
 
     describe "filtered-copy-subset" $ do
         it
-            "copies the transactions that touch the policy or an address, bytes as in the block"
+            "copies the transactions that touch the policy, bytes as in the block"
             $ withTempArchive (fst chosen)
             $ \handle _ -> do
                 applyBlocks handle False group
@@ -254,7 +232,7 @@ spec = describe "the archive database" $ do
                             , t <- txsOf fx
                             ]
                 Set.fromList (map fst rows) `shouldBe` Set.fromList wanted
-                Set.size (Set.fromList wanted) `shouldSatisfy` (> 2)
+                Set.size (Set.fromList wanted) `shouldSatisfy` (> 0)
                 Set.size (Set.fromList wanted)
                     `shouldSatisfy` (< length (concatMap txsOf group))
                 forM_ rows $ \(txId, FilteredTx valid bytes) ->
@@ -314,23 +292,6 @@ spec = describe "the archive database" $ do
                     want <- dumpColumns fresh
                     concat got `shouldSatisfy` (not . null)
                     forM_ (zip got want) $ \(g, w) -> unlines g `sameLines` unlines w
-        it
-            "restores an output tracked at a configured address when its spender is rolled back"
-            $ withTempArchive filtersOfRun
-            $ \handle _ -> do
-                applyBlocks handle True runFixtures
-                liveBefore <- ahRead handle (entries LiveCol)
-                let target = slotOf (located (runFixtures !! 0))
-                ahRollback handle target
-                liveAfter <- ahRead handle (entries LiveCol)
-                withTempArchive filtersOfRun $ \first _ -> do
-                    applyBlocks first True (take 1 runFixtures)
-                    entries1 <- ahRead first (entries LiveCol)
-                    sort liveAfter `shouldBe` sort entries1
-                applyBlocks' handle (drop 1 runFixtures)
-                again <- ahRead handle (entries LiveCol)
-                sort again `shouldBe` sort liveBefore
-                liveBefore `shouldSatisfy` (not . null)
         it "refuses to roll back blocks applied without rollback support" $
             withTempArchive noFilters $ \handle _ -> do
                 applyBlocks handle False (take 2 runFixtures)
